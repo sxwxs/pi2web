@@ -1998,12 +1998,12 @@
     $('contextMenu').hidden = true;
     await createAgent({cwd: relativePath});
   }
-  async function openTerminal(relativePath) {
-    if (!state.workspace) return toast('请先选择 Workspace');
+  async function openTerminal(relativePath, workspace = state.workspace) {
+    if (!workspace) return toast('请先选择 Workspace');
     try {
-      const backend = backendOf(state.workspace.backendId);
+      const backend = backendOf(workspace.backendId);
       const created = await postBackend(backend.id, '/api/v1/terminals', {
-        workspaceId: state.workspace.id,
+        workspaceId: workspace.id,
         relativeCwd: relativePath
       });
       const terminal = backendRegistry.stamp(backend, created, 'terminalId');
@@ -4042,7 +4042,9 @@
       binding = kind === 'agent' && sessionKeyboard.getBinding(item.agentId);
     $('menuForkAgent').hidden = kind !== 'agent';
     $('menuForkLatest').hidden = kind !== 'agent';
-    $('menuNewAgentHere').hidden = kind === 'agent' && item.profile === 'orchestrator';
+    const noDirectory = kind === 'agent' && item.profile === 'orchestrator';
+    $('menuNewAgentHere').hidden = noDirectory;
+    $('menuNewTerminalHere').hidden = noDirectory;
     archive.hidden = kind !== 'agent';
     archive.disabled = active;
     archive.title = active ? 'Agent 执行期间不能 Archive' : '';
@@ -4782,11 +4784,22 @@
     }
   }
   /** The item may live on another Backend than the browsed Workspace, so resolve its own Workspace. */
-  function createAgentBeside(item) {
+  function resolveItemLocation(item) {
     const backend = backendOf(item.backendId);
     const workspace = backend?.status === 'connected' && matchWorkspace(backend.workspaces, item.cwd);
-    if (!workspace) return toast('这个目录不在已连接 Backend 的任何 Workspace 中');
-    return createAgent({workspace, cwd: relativeTo(clean(item.cwd), clean(workspace.rootPath))});
+    if (!workspace) {
+      toast('这个目录不在已连接 Backend 的任何 Workspace 中');
+      return null;
+    }
+    return {workspace, cwd: relativeTo(clean(item.cwd), clean(workspace.rootPath))};
+  }
+  function createAgentBeside(item) {
+    const location = resolveItemLocation(item);
+    return location ? createAgent(location) : undefined;
+  }
+  function openTerminalBeside(item) {
+    const location = resolveItemLocation(item);
+    return location ? openTerminal(location.cwd, location.workspace) : undefined;
   }
   const templateModeText = mode => (mode === 'replace' ? '替换 Pi 基础 Prompt' : '追加到 Pi Prompt 之后');
   /** Template picker for the create-Agent dialog. The choice is copied onto the Agent and cannot change later. */
@@ -5652,6 +5665,11 @@
     const item = agentContextTarget?.item;
     $('agentContextMenu').hidden = true;
     if (item) void createAgentBeside(item);
+  };
+  $('menuNewTerminalHere').onclick = () => {
+    const item = agentContextTarget?.item;
+    $('agentContextMenu').hidden = true;
+    if (item) void openTerminalBeside(item);
   };
   $('menuBindKeyboard').onclick = () => {
     const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
