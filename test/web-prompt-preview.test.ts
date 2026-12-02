@@ -7,6 +7,14 @@ const createSource = source.slice(
   source.indexOf('  async function createAgent('),
   source.indexOf('  const templateModeText')
 );
+const terminalSource = source.slice(
+  source.indexOf('  async function openTerminal('),
+  source.indexOf('  async function closeTerminal(')
+);
+const menuSource = source.slice(
+  source.indexOf('  let agentContextTarget = null;'),
+  source.indexOf('  async function bindKeyboard(')
+);
 const backendState = (() => {
   const window: Record<string, any> = {};
   runInNewContext(readFileSync(new URL('../web/backend-state.js', import.meta.url), 'utf8'), {window});
@@ -166,6 +174,136 @@ describe("new Agent in a Session's directory", () => {
     const ui = await setup({submit: true, beside: {item: {backendId: 'other', cwd}, backends}});
     expect(ui.created).toBeUndefined();
     expect(ui.toast).toHaveBeenCalledWith('这个目录不在已连接 Backend 的任何 Workspace 中');
+  });
+});
+
+describe("new Terminal in a Session's directory", () => {
+  function runTerminalBeside(item: object, backends: any[]) {
+    const contextMenu = {hidden: false};
+    const toast = vi.fn();
+    const syncSessionLists = vi.fn();
+    const selectTerminal = vi.fn(async () => {});
+    const postBackend = vi.fn(async (_backend: string, _path: string, body: object) => ({
+      terminalId: 't-1',
+      ...body
+    }));
+    const context = {
+      state: {workspace: {id: 'browsed', backendId: 'main'}},
+      $: (id: string) => (id === 'contextMenu' ? contextMenu : {}),
+      toast,
+      postBackend,
+      syncSessionLists,
+      selectTerminal,
+      backendRegistry: {
+        stamp: (backend: any, created: any, idField: string) => ({
+          ...created,
+          backendId: backend.id,
+          remoteId: created[idField],
+          [idField]: `${backend.id}:${created[idField]}`
+        })
+      },
+      backendOf: (id: string) => backends.find(backend => backend.id === id),
+      matchWorkspace: backendState.matchWorkspace,
+      clean: backendState.normalizePath,
+      relativeTo: (file: string, dir: string) => (file === dir ? '.' : file.slice(dir.length + 1))
+    };
+    const {openTerminalBeside} = runInNewContext(
+      `${terminalSource}\n${createSource}\n({openTerminalBeside})`,
+      context,
+      {filename: 'web/app.js'}
+    );
+    return {
+      run: () => openTerminalBeside(item),
+      toast,
+      postBackend,
+      syncSessionLists,
+      selectTerminal
+    };
+  }
+
+  it('creates a Terminal in the Session cwd on its own Backend, not the browsed Workspace', async () => {
+    const backend = {
+      id: 'other',
+      status: 'connected',
+      terminals: [] as any[],
+      workspaces: [
+        {id: 'root', backendId: 'other', rootPath: '/srv'},
+        {id: 'nested', backendId: 'other', rootPath: '/srv/app'}
+      ]
+    };
+    const harness = runTerminalBeside({backendId: 'other', cwd: '/srv/app/pkg'}, [backend]);
+    await harness.run();
+    expect(harness.postBackend).toHaveBeenCalledWith('other', '/api/v1/terminals', {
+      workspaceId: 'nested',
+      relativeCwd: 'pkg'
+    });
+    expect(backend.terminals).toHaveLength(1);
+    expect(harness.syncSessionLists).toHaveBeenCalledTimes(1);
+    expect(harness.selectTerminal).toHaveBeenCalledWith(backend.terminals[0]);
+    expect(harness.toast).not.toHaveBeenCalled();
+  });
+
+  it('resolves the workspace root itself to "."', async () => {
+    const backend = {
+      id: 'other',
+      status: 'connected',
+      terminals: [] as any[],
+      workspaces: [{id: 'nested', backendId: 'other', rootPath: '/srv/app'}]
+    };
+    const harness = runTerminalBeside({backendId: 'other', cwd: '/srv/app'}, [backend]);
+    await harness.run();
+    expect(harness.postBackend).toHaveBeenCalledWith('other', '/api/v1/terminals', {
+      workspaceId: 'nested',
+      relativeCwd: '.'
+    });
+  });
+
+  it.each([
+    {cwd: '/elsewhere', status: 'connected'},
+    {cwd: '/srv/app', status: 'disconnected'}
+  ])('refuses $cwd when backend is $status without an owning Workspace', async ({cwd, status}) => {
+    const backend = {
+      id: 'other',
+      status,
+      terminals: [] as any[],
+      workspaces: [{id: 'nested', backendId: 'other', rootPath: '/srv/app'}]
+    };
+    const harness = runTerminalBeside({backendId: 'other', cwd}, [backend]);
+    await harness.run();
+    expect(harness.postBackend).not.toHaveBeenCalled();
+    expect(harness.toast).toHaveBeenCalledWith('这个目录不在已连接 Backend 的任何 Workspace 中');
+  });
+
+  it('hides both same-directory items for orchestrator Agents, and shows them for regular Sessions and Terminals', () => {
+    const nodes: Record<string, any> = {};
+    const getNode = (id: string) =>
+      (nodes[id] ??= {
+        hidden: false,
+        disabled: false,
+        title: '',
+        style: {},
+        offsetWidth: 100,
+        offsetHeight: 100
+      });
+    const {showItemContextMenu} = runInNewContext(`${menuSource}\n({showItemContextMenu})`, {
+      $: getNode,
+      innerWidth: 1200,
+      innerHeight: 800,
+      sessionKeyboard: {getBinding: () => null, getBindings: () => []}
+    });
+    const event = {preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 20, clientY: 20};
+
+    showItemContextMenu(event, 'agent', {agentId: 'a1', profile: 'default', status: 'idle'});
+    expect(getNode('menuNewAgentHere').hidden).toBe(false);
+    expect(getNode('menuNewTerminalHere').hidden).toBe(false);
+
+    showItemContextMenu(event, 'agent', {agentId: 'o1', profile: 'orchestrator', status: 'idle'});
+    expect(getNode('menuNewAgentHere').hidden).toBe(true);
+    expect(getNode('menuNewTerminalHere').hidden).toBe(true);
+
+    showItemContextMenu(event, 'terminal', {terminalId: 't1', status: 'running'});
+    expect(getNode('menuNewAgentHere').hidden).toBe(false);
+    expect(getNode('menuNewTerminalHere').hidden).toBe(false);
   });
 });
 
