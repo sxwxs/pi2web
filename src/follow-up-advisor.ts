@@ -167,11 +167,7 @@ export class FollowUpAdvisor {
     this.running.clear();
     this.emitter.removeAllListeners();
   }
-  handleAgentEvent(
-    agentId: string,
-    event: {type: string; [key: string]: unknown},
-    context: {profile?: string} = {}
-  ) {
+  handleAgentEvent(agentId: string, event: {type: string; [key: string]: unknown}) {
     if (this.closed) return;
     // Any new run makes earlier advice obsolete, including one still being prepared.
     if (event.type === 'agent_start') {
@@ -196,16 +192,8 @@ export class FollowUpAdvisor {
     const reply = this.lastReply.get(agentId),
       prompt = this.lastPrompt.get(agentId) ?? '';
     this.lastReply.delete(agentId);
-    // Collaboration agents are driven by the hub; cancelled, paused and failed runs speak for themselves.
-    if (
-      !this.settings.enabled ||
-      context.profile === 'collab' ||
-      event.aborted ||
-      event.paused ||
-      !reply?.text ||
-      reply.failed
-    )
-      return;
+    // Cancelled, paused and failed runs speak for themselves.
+    if (!this.settings.enabled || event.aborted || event.paused || !reply?.text || reply.failed) return;
     void this.analyze(agentId, prompt, reply.text);
   }
   /** Runs the decision and, when needed, the draft. Exposed for tests. */

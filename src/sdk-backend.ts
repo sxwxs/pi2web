@@ -22,7 +22,6 @@ import type {TimelineEntry} from './timeline.js';
 import {PERFORMANCE_ENTRY, SessionPerformanceTracker} from './session-performance.js';
 import {SafePause} from './safe-pause.js';
 
-import {createCollabExtension, type CollabToolBridge} from './collab/pi-extension.js';
 import {createOrchestratorExtension, type OrchestratorToolBridge} from './orchestrator/pi-extension.js';
 
 export type BackendOptions = {
@@ -70,19 +69,16 @@ export class SdkBackend implements AgentBackend {
     cwd: string,
     sessionFile?: string,
     profile: AgentProfile = 'default',
-    collabBridge?: CollabToolBridge,
     options: BackendOptions = {}
   ): Promise<SdkBackend> {
     const sessionManager = sessionFile ? SessionManager.open(sessionFile) : SessionManager.create(cwd);
     const {template, piDefaultPrompt, orchestratorBridge} = options;
-    // Both factories are deliberately inline instead of auto-discovered: normal Pi and normal pi2web
-    // agents never load collaboration or orchestrator tools and system guidance.
+    // Inline instead of auto-discovered: normal Pi and normal pi2web agents never load orchestrator tools
+    // and system guidance.
     const extensionFactories =
-      profile === 'collab' && collabBridge
-        ? [{name: 'pi2web-collab', factory: createCollabExtension(agentId, collabBridge)}]
-        : profile === 'orchestrator' && orchestratorBridge
-          ? [{name: 'pi2web-orchestrator', factory: createOrchestratorExtension(agentId, orchestratorBridge)}]
-          : [];
+      profile === 'orchestrator' && orchestratorBridge
+        ? [{name: 'pi2web-orchestrator', factory: createOrchestratorExtension(agentId, orchestratorBridge)}]
+        : [];
     // A template behaves like Pi's own prompt files: `replace` stands in for SYSTEM.md, `append` follows
     // APPEND_SYSTEM.md. `piDefaultPrompt` ignores both files to show what Pi itself would send.
     const systemPromptOverride = piDefaultPrompt
@@ -435,6 +431,5 @@ export const createSdkBackend = (
   cwd: string,
   sessionFile?: string,
   profile: AgentProfile = 'default',
-  collabBridge?: CollabToolBridge,
   options: BackendOptions = {}
-) => SdkBackend.create(agentId, cwd, sessionFile, profile, collabBridge, options);
+) => SdkBackend.create(agentId, cwd, sessionFile, profile, options);

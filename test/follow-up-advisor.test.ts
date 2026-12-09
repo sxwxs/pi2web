@@ -50,12 +50,7 @@ function models(next: string, options: {template?: [string, number]; draft?: str
   });
   return {fetcher: fetcher as unknown as typeof fetch, calls};
 }
-const settle = (
-  advisor: FollowUpAdvisor,
-  agentId = 'a1',
-  extra: Record<string, unknown> = {},
-  profile = 'default'
-) => {
+const settle = (advisor: FollowUpAdvisor, agentId = 'a1', extra: Record<string, unknown> = {}) => {
   advisor.handleAgentEvent(agentId, {type: 'agent_start'});
   advisor.handleAgentEvent(agentId, {
     type: 'message_end',
@@ -70,7 +65,7 @@ const settle = (
       ...extra
     }
   });
-  advisor.handleAgentEvent(agentId, {type: 'agent_settled'}, {profile});
+  advisor.handleAgentEvent(agentId, {type: 'agent_settled'});
 };
 const ready = async (advisor: FollowUpAdvisor, agentId = 'a1') => {
   await vi.waitFor(() => expect(advisor.current(agentId)?.state).not.toBe('analyzing'));
@@ -165,7 +160,7 @@ describe('follow-up advisor', () => {
     }
   });
 
-  it('stays quiet when disabled and for cancelled, paused, failed and collaboration runs', async () => {
+  it('stays quiet when disabled and for cancelled, paused and failed runs', async () => {
     const {fetcher} = models('done');
     const advisor = new FollowUpAdvisor({fetcher});
     settle(advisor);
@@ -176,7 +171,6 @@ describe('follow-up advisor', () => {
     advisor.handleAgentEvent('a1', {type: 'message_end', message: {role: 'assistant', content: 'partial'}});
     advisor.handleAgentEvent('a1', {type: 'agent_settled', paused: true});
     settle(advisor, 'a1', {stopReason: 'error'});
-    settle(advisor, 'a1', {}, 'collab');
     expect(fetcher).not.toHaveBeenCalled();
     expect(advisor.all()).toEqual([]);
   });

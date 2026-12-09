@@ -43,8 +43,7 @@ describe('mail notification settings API', () => {
             enabled: false,
             aggregationDelaySeconds: 90,
             includeResponse: false,
-            includeSessionDetails: true,
-            collabEscalations: false
+            includeSessionDetails: true
           })
         })
       ).json()
@@ -53,11 +52,13 @@ describe('mail notification settings API', () => {
       enabled: false,
       aggregationDelaySeconds: 90,
       includeResponse: false,
-      includeSessionDetails: true,
-      collabEscalations: false
+      includeSessionDetails: true
     });
     await server.stop();
+    // Simulate a legacy settings row containing the removed collabEscalations key; restart must keep loading cleanly.
     server = new RemotePiServer({port: 0, dataDir, mailNotifier: notifier()});
+    server.metadata.init();
+    server.metadata.setSetting('mailNotifications', {...updated, collabEscalations: false});
     const restarted = await server.start();
     const persisted = (
       await (await fetch(`http://127.0.0.1:${restarted!.port}/api/v1/mail-notifications`, {headers})).json()

@@ -61,8 +61,8 @@ export async function handleAgentRoutes(
   if (req.method === 'POST' && u.pathname === '/api/v1/agents') {
     const b = await ctx.body(),
       profile: AgentProfile = b.profile === undefined ? 'default' : b.profile;
-    if (profile !== 'default' && profile !== 'collab' && profile !== 'orchestrator')
-      throw Object.assign(new Error('profile must be default, collab, or orchestrator'), {
+    if (profile !== 'default' && profile !== 'orchestrator')
+      throw Object.assign(new Error('profile must be default or orchestrator'), {
         code: 'INVALID_REQUEST'
       });
     let sessionFile: string | undefined;

@@ -14,8 +14,6 @@ export type MailNotificationSettings = {
   aggregationDelaySeconds: number;
   includeResponse: boolean;
   includeSessionDetails: boolean;
-  /** Collaboration escalations and stalls are sent immediately; they are never aggregated. */
-  collabEscalations: boolean;
 };
 export type MailNotificationContext = {sessionName?: string; workspaceLabel?: string; cwd?: string};
 type Fetcher = typeof fetch;
@@ -30,8 +28,7 @@ const defaultSettings: MailNotificationSettings = {
   enabled: true,
   aggregationDelaySeconds: 0,
   includeResponse: true,
-  includeSessionDetails: true,
-  collabEscalations: true
+  includeSessionDetails: true
 };
 const clip = (value: string, max: number) =>
   value.length <= max ? value : `${value.slice(0, max)}\n\n[内容过长，已截断]`;
@@ -62,12 +59,14 @@ export class MailNotifier {
     return {...this.settings};
   }
   updateSettings(value: Partial<MailNotificationSettings>) {
-    const next = {...this.settings, ...value};
-    next.enabled = Boolean(next.enabled);
-    next.includeResponse = Boolean(next.includeResponse);
-    next.includeSessionDetails = Boolean(next.includeSessionDetails);
-    next.collabEscalations = Boolean(next.collabEscalations);
-    next.aggregationDelaySeconds = Math.trunc(Number(next.aggregationDelaySeconds));
+    const next: MailNotificationSettings = {
+      enabled: Boolean(value.enabled ?? this.settings.enabled),
+      aggregationDelaySeconds: Math.trunc(
+        Number(value.aggregationDelaySeconds ?? this.settings.aggregationDelaySeconds)
+      ),
+      includeResponse: Boolean(value.includeResponse ?? this.settings.includeResponse),
+      includeSessionDetails: Boolean(value.includeSessionDetails ?? this.settings.includeSessionDetails)
+    };
     if (
       !Number.isFinite(next.aggregationDelaySeconds) ||
       next.aggregationDelaySeconds < 0 ||
@@ -119,7 +118,7 @@ export class MailNotifier {
   }
   /**
    * Fire-and-forget notification that bypasses the agent-completion queue. Used by features that
-   * need immediate delivery independently of collaboration escalation toggles (such as scheduled tasks).
+   * need immediate delivery without waiting for the aggregation window (such as scheduled tasks).
    */
   notifyDirect(input: {subject: string; text: string; kind?: string}) {
     if (this.closed || !this.settings.enabled) return;
@@ -130,14 +129,6 @@ export class MailNotifier {
     this.pending.add(job);
     void job.finally(() => this.pending.delete(job));
     return job;
-  }
-  /**
-   * Fire-and-forget notification that bypasses the agent-completion queue. Used by the collaboration hub:
-   * a pending human ruling blocks the whole session, so it must not wait for the aggregation window.
-   */
-  notifyCollab(input: {subject: string; text: string}) {
-    if (!this.settings.collabEscalations) return;
-    return this.notifyDirect({...input, kind: 'collab'});
   }
   async close() {
     this.closed = true;

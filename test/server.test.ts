@@ -297,10 +297,7 @@ describe('no-auth mode', () => {
     expect(status.status).toBe(200);
     expect((await status.json()).data.authRequired).toBe(false);
     expect((await fetch(base + '/api/v1/workspaces')).status).toBe(200);
-    for (const page of ['/', '/collab'])
-      expect((await fetch(base + page)).headers.get('content-security-policy')).toBe(
-        "frame-ancestors 'self'"
-      );
+    expect((await fetch(base + '/')).headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
     expect((await fetch(base + '/app.js')).headers.get('content-security-policy')).toBe(null);
     for (const protocols of [undefined, ['access-token.']])
       await new Promise<void>((resolve, reject) => {
@@ -418,7 +415,7 @@ describe('no-auth mode', () => {
         req.end();
       });
     for (const origin of [undefined, `http://remote.example:${address!.port}`, 'https://ui.example']) {
-      for (const pathname of ['/', '/collab', '/health', '/api/v1/system/status', '/api/v1/workspaces']) {
+      for (const pathname of ['/', '/health', '/api/v1/system/status', '/api/v1/workspaces']) {
         const response = await remoteRequest(pathname, 'GET', origin);
         expect(response.status).toBe(200);
         expect(response.headers['access-control-allow-origin']).toBe(origin);

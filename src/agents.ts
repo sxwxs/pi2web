@@ -343,7 +343,7 @@ export class MockBackend implements AgentBackend {
     this.emitter.removeAllListeners();
   }
 }
-export type AgentProfile = 'default' | 'collab' | 'orchestrator';
+export type AgentProfile = 'default' | 'orchestrator';
 export type AgentRecord = AgentState & {
   workspaceId?: string;
   profile: AgentProfile;
@@ -390,7 +390,7 @@ export class AgentManager {
       profile?: AgentProfile,
       options?: BackendOptions
     ) => AgentBackend | Promise<AgentBackend> = (id, cwd, sessionFile, profile, options) =>
-      createSdkBackend(id, cwd, sessionFile, profile, undefined, options)
+      createSdkBackend(id, cwd, sessionFile, profile, options)
   ) {}
   private async resolveCwd(workspaceId: string, relativeCwd = '.') {
     const ws = this.workspaces.get(workspaceId);

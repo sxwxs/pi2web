@@ -1,7 +1,6 @@
 import {WebSocket} from 'ws';
 import type {AgentManager} from '../agents.js';
 import type {DetailMessage} from '../agent-feed.js';
-import type {CollabHub} from '../collab/hub.js';
 import type {DraftHub} from '../drafts.js';
 import type {SessionNamer} from '../session-namer.js';
 import type {VoiceManager} from '../voice.js';
@@ -12,7 +11,6 @@ import type {ScheduleManager} from '../schedules.js';
 export type AgentSocketContext = {
   agents: AgentManager;
   drafts: DraftHub;
-  collab: CollabHub;
   orchestratorHub?: OrchestratorHub;
   schedules?: ScheduleManager;
   voice?: VoiceManager;
@@ -183,15 +181,6 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
         }
         if (m.type === 'draft_ack') {
           ctx.drafts.ack(String(m.id ?? ''));
-          return;
-        }
-        if (m.type === 'subscribe_collab') {
-          subscriptions.get('collab')?.();
-          subscriptions.set(
-            'collab',
-            ctx.collab.subscribe(event => send({type: 'collab_event', event}))
-          );
-          send({type: 'subscribed_collab', protocolVersion: 1});
           return;
         }
         if (m.type === 'subscribe_all') {

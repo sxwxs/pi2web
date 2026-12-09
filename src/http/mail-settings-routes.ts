@@ -49,13 +49,6 @@ export async function handleMailSettingsRoutes(
         });
       patch.includeSessionDetails = b.includeSessionDetails;
     }
-    if ('collabEscalations' in b) {
-      if (typeof b.collabEscalations !== 'boolean')
-        throw Object.assign(new Error('collabEscalations must be a boolean'), {
-          code: 'INVALID_MAIL_NOTIFICATION_SETTINGS'
-        });
-      patch.collabEscalations = b.collabEscalations;
-    }
     const settings = ctx.mailNotifier.updateSettings(patch);
     ctx.metadata.setSetting('mailNotifications', settings);
     return send(200, {data: {available: true, settings}});
