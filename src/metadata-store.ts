@@ -54,7 +54,7 @@ const parseTemplate = (value: unknown): AgentTemplateSnapshot | undefined => {
 };
 
 const parseProfile = (value: unknown): AgentRecord['profile'] =>
-  value === 'collab' ? 'collab' : value === 'orchestrator' ? 'orchestrator' : 'default';
+  value === 'orchestrator' ? 'orchestrator' : 'default';
 
 /** SQLite-backed pi2web metadata. Pi conversation JSONL files remain the source of truth. */
 export class MetadataStore {
@@ -176,7 +176,7 @@ export class MetadataStore {
         db.pragma('foreign_keys = ON');
       }
     }
-    // Only stamp the initial version: later migrations (collaboration tables) raise it and must not be reset on restart.
+    // Only stamp the initial version: keep existing user_version upgrades intact on restart.
     if (Number(db.pragma('user_version', {simple: true})) < 1) db.pragma('user_version = 1');
     this.archivedAgents = new Set(
       (db.prepare('SELECT id FROM agents WHERE archived_at IS NOT NULL').all() as {id: string}[]).map(
@@ -188,7 +188,7 @@ export class MetadataStore {
     if (!this.db) throw new Error('Metadata store is not initialized');
     return this.db;
   }
-  /** Shared handle so collaboration tables live in the same file and the same backup. */
+  /** Shared handle so server feature tables live in the same SQLite file and backup. */
   get connection() {
     return this.database;
   }

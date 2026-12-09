@@ -132,14 +132,12 @@ describe('backend state', () => {
     expect(api.matchWorkspace([], '/home/dev')).toBeNull();
   });
 
-  it('shares one saved connection list between the console and the collaboration page', () => {
+  it('selects and upserts connections in the saved connection list', () => {
     const {api, localStorage} = loadBackendState({rpBase: 'http://localhost:11318', rpToken: 'legacy-token'});
-    // The collaboration page sees the console's single-backend pairing...
     expect(api.selectConnection(localStorage, 'http://localhost')).toMatchObject({
       base: 'http://localhost:11318',
       token: 'legacy-token'
     });
-    // ...and a Backend it pairs itself stays visible to the console.
     api.rememberConnection(localStorage, {
       base: 'https://work.example.com/',
       token: 'work-token',

@@ -13,16 +13,11 @@ import {SottoSttService} from './sotto-stt.js';
 import {VoiceCorrectionService} from './voice-correction.js';
 import {SessionNamer} from './session-namer.js';
 import {MailNotifier, type MailNotificationSettings} from './mail-notifier.js';
-import {CollabHub} from './collab/hub.js';
-import {CollabStore} from './collab/store.js';
-import {CollabRouter} from './collab/routes.js';
-import {CollabDispatcher} from './collab/dispatcher.js';
 import {DraftHub} from './drafts.js';
 import {AGENT_TEMPLATES_DIR, ORCHESTRATOR_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
 import {AgentTemplateStore} from './agent-templates.js';
 import {PromptTemplateStore} from './prompt-templates.js';
 import {FollowUpAdvisor, type FollowUpSettings} from './follow-up-advisor.js';
-import type {CollabAction, CollabToolBridge} from './collab/pi-extension.js';
 import {OrchestratorHub} from './orchestrator/hub.js';
 import {OrchestratorService} from './orchestrator/service.js';
 import type {OrchestratorToolBridge} from './orchestrator/pi-extension.js';
@@ -84,17 +79,10 @@ export class RemotePiServer {
   templates: AgentTemplateStore;
   promptTemplates: PromptTemplateStore;
   readonly followUp: FollowUpAdvisor;
-  collab!: CollabHub;
   orchestratorHub!: OrchestratorHub;
   orchestratorService!: OrchestratorService;
   schedules!: ScheduleManager;
   private readonly orchestratorDir: string;
-  private collabRouter!: CollabRouter;
-  private collabDispatcher!: CollabDispatcher;
-  private unsubscribeCollab?: () => void;
-  private collabStallTimer?: ReturnType<typeof setInterval>;
-  private collabMailAt = new Map<string, number>();
-  private readonly collabMailCooldownMs = 5 * 60_000;
   private opts: Required<Pick<ServerOptions, 'host' | 'port'>>;
   private readonly noAuth: boolean;
   private readonly allowInsecureNoAuth: boolean;
@@ -135,9 +123,6 @@ export class RemotePiServer {
     this.voice = options.voice;
     this.sessionNamer = options.sessionNamer;
     this.mailNotifier = options.mailNotifier;
-    this.collab = new CollabHub(new CollabStore(() => this.metadata.connection), {
-      agentStatus: agentId => this.agentStatus(agentId)
-    });
     this.agents =
       options.agents ??
       new AgentManager(this.workspaces, (agentId, cwd, sessionFile, profile, backendOptions) =>
@@ -146,7 +131,6 @@ export class RemotePiServer {
           cwd,
           sessionFile,
           profile,
-          profile === 'collab' ? this.collabToolBridge() : undefined,
           profile === 'orchestrator'
             ? {...backendOptions, orchestratorBridge: this.orchestratorToolBridge()}
             : backendOptions
@@ -185,18 +169,6 @@ export class RemotePiServer {
       }
     });
     this.terminals = options.terminals ?? new TerminalManager(this.workspaces);
-    this.collabRouter = new CollabRouter(this.collab, {
-      resolveCwd: (workspaceId, relativeCwd) => this.resolveWorkspaceCwd(workspaceId, relativeCwd),
-      verifyHuman: token => this.auth.verify(token),
-      noAuth: this.noAuth,
-      isCollabAgent: agentId => this.isCollabAgent(agentId)
-    });
-    this.collabDispatcher = new CollabDispatcher(this.collab, {
-      command: (agentId, kind, message) => this.agents.command(agentId, kind, message),
-      agentStatus: agentId => this.agentStatus(agentId),
-      isCollabAgent: agentId => this.isCollabAgent(agentId),
-      log: message => console.error(message)
-    });
     this.server = http.createServer((req, res) => void this.handle(req, res));
     this.wss = new WebSocketServer({noServer: true, maxPayload: 2 * 1024 * 1024});
     this.server.on('upgrade', (req, socket, head) => void this.upgrade(req, socket, head));
@@ -215,7 +187,6 @@ export class RemotePiServer {
           {
             agents: this.agents,
             drafts: this.drafts,
-            collab: this.collab,
             orchestratorHub: this.orchestratorHub,
             schedules: this.schedules,
             voice: this.voice,
@@ -250,16 +221,6 @@ export class RemotePiServer {
     this.schedules.init();
     this.sottoStt.load();
     this.voiceCorrection.load();
-    this.collab.init();
-    this.unsubscribeCollab = this.collab.subscribe(event => this.collabNotification(event));
-    this.collabStallTimer = setInterval(() => {
-      try {
-        this.collab.checkStalls();
-      } catch (error) {
-        console.error(`Collaboration stall check failed: ${(error as Error).message}`);
-      }
-    }, 60_000);
-    this.collabStallTimer.unref?.();
     if (this.mailNotifier) {
       const settings = this.metadata.getSetting<Partial<MailNotificationSettings>>('mailNotifications');
       if (settings)
@@ -277,9 +238,6 @@ export class RemotePiServer {
         console.error(`Ignoring invalid stored follow-up settings: ${(error as Error).message}`);
       }
     await this.loadMetadata();
-    // Only now: resuming a queued wake-up calls agents.command(), which fails with "unknown agent" until the
-    // persisted agents have been restored, and a failed dispatch is logged, not retried.
-    this.collabDispatcher.start();
     this.orchestratorHub.start();
     this.schedules.start();
     this.unsubscribeMetadata = this.agents.subscribeAll((agentId, event) => {
@@ -304,7 +262,7 @@ export class RemotePiServer {
           workspaceLabel: record.workspaceId ? this.workspaces.get(record.workspaceId)?.label : undefined,
           cwd: record.cwd
         });
-        this.followUp.handleAgentEvent(agentId, event.event, {profile: record.profile});
+        this.followUp.handleAgentEvent(agentId, event.event);
       }
       if (
         ['message_end', 'agent_end', 'agent_settled', 'session_info_changed'].includes(
@@ -333,35 +291,6 @@ export class RemotePiServer {
       console.error(`Unable to record prompt history: ${(error as Error).message}`);
     }
   }
-  /** URL an agent running on this machine can use to reach the hub. Wildcard binds are rewritten to loopback. */
-  private publicBaseUrl() {
-    const port = this.address()?.port ?? this.opts.port,
-      host = ['0.0.0.0', '::', '::1', ''].includes(this.opts.host) ? '127.0.0.1' : this.opts.host;
-    return `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
-  }
-  /** Lifecycle of a local Agent; undefined once it no longer exists. The hub uses it to tell "still working" from "never answered". */
-  private agentStatus(agentId: string) {
-    try {
-      return this.agents.get(agentId).record.status;
-    } catch {
-      return undefined;
-    }
-  }
-  /** A collaboration seat is only ever bound to an existing `profile=collab` Agent: anything else can never be woken. */
-  private isCollabAgent(agentId: string) {
-    try {
-      return this.agents.get(agentId).record.profile === 'collab';
-    } catch {
-      return false;
-    }
-  }
-  /** Pi extension bridge. It intentionally calls the hub in-process, so model context never contains tokens or URLs. */
-  private collabToolBridge(): CollabToolBridge {
-    return {
-      getTask: async agentId => this.collab.claimTaskForAgent(agentId),
-      submit: async (agentId, action, payload) => this.submitCollabTool(agentId, action, payload)
-    };
-  }
   /** In-process bridge for `profile=orchestrator` Agents. Reuses server services directly without HTTP/tokens. */
   orchestratorToolBridge(): OrchestratorToolBridge {
     return {
@@ -383,126 +312,9 @@ export class RemotePiServer {
       runScheduleNow: id => this.orchestratorService.runScheduleNow(id)
     };
   }
-  private async submitCollabTool(agentId: string, action: CollabAction, payload: Record<string, unknown>) {
-    const participant = this.collab.participantForAgent(agentId);
-    switch (action) {
-      case 'ready':
-        return this.collab.markImplementationReady(participant, payload);
-      case 'findings':
-        return this.collab.submitFindings(participant, payload);
-      case 'issue_votes':
-        return this.collab.submitIssueVotes(participant, payload);
-      case 'merge_votes':
-        return this.collab.submitMergeVotes(participant, payload);
-      case 'issue_discussions':
-        return this.collab.submitIssueDiscussions(participant, payload);
-      case 'nominations':
-        return this.collab.submitNominations(participant, payload);
-      case 'votes':
-        return this.collab.submitVotes(participant, payload);
-      case 'scores':
-        return this.collab.submitScores(participant, payload);
-      case 'escalate':
-        return this.collab.raiseEscalation(participant, payload);
-      case 'withdraw': {
-        const issueId = String(payload.issueId ?? '');
-        delete payload.issueId;
-        return this.collab.withdrawIssue(participant, issueId);
-      }
-      case 'debate_argument': {
-        const debateId = String(payload.debateId ?? '');
-        delete payload.debateId;
-        return this.collab.submitDebateArgument(participant, debateId, payload);
-      }
-      case 'debate_arguments':
-        return this.collab.submitDebateArguments(participant, payload);
-    }
-  }
-  /** Escalations and stalls block the whole session, so a human is mailed the moment one appears. */
-  private collabNotification(event: import('./collab/types.js').CollabEvent) {
-    if (!this.mailNotifier) return;
-    try {
-      if (event.type === 'escalation_raised') {
-        // Agents can raise escalations on their own, so one runaway session must not be able to flood the mailbox.
-        if (!this.allowCollabMail(event.sessionId)) return;
-        const escalation = this.collab.getEscalation(String(event.payload.escalationId ?? '')),
-          session = this.collab.getSession(event.sessionId);
-        const lines = [
-          `协作会话：${session.title}（${session.kind}，phase=${session.phase}，round=${session.round}）`,
-          `类型：${escalation.kind}｜紧急度：${escalation.urgency}`,
-          `发起者：${escalation.raisedBy}`,
-          '',
-          `摘要：${escalation.summary}`,
-          `待裁定问题：${escalation.question}`
-        ];
-        if (escalation.options.length) lines.push(`候选方案：${escalation.options.join(' / ')}`);
-        if (escalation.positions.length)
-          lines.push(
-            '',
-            '各方立场：',
-            ...escalation.positions.map(
-              position => `- ${position.participantId}（${position.stance}）：${position.rationale}`
-            )
-          );
-        lines.push(
-          '',
-          `处理入口：${this.publicBaseUrl()}/collab.html?session=${session.sessionId}`,
-          `API：POST /api/v1/collab/escalations/${escalation.escalationId}/resolve`
-        );
-        this.mailNotifier.notifyCollab({
-          subject: `[Remote Pi] 协作会话需要人工裁定：${session.title}`,
-          text: lines.join('\n')
-        });
-        return;
-      }
-      if (event.type === 'participant_overdue') {
-        if (!this.allowCollabMail(event.sessionId)) return;
-        const session = this.collab.getSession(event.sessionId),
-          waiting = (event.payload.waitingOn as string[] | undefined) ?? [];
-        const neverCollected = event.payload.reason === 'task_never_collected';
-        this.mailNotifier.notifyCollab({
-          subject: `[Remote Pi] 协作会话停滞：${session.title}`,
-          text: [
-            `协作会话：${session.title}（${session.kind}，phase=${session.phase}，round=${session.round}）`,
-            neverCollected
-              ? '任务已派发但从未送达：绑定的本机 Agent 可能已被删除或卡住，请在看板上把这个座位改绑到另一个 Agent。'
-              : `已等待：${Math.round(Number(event.payload.overdueBySec ?? 0))} 秒`,
-            `未提交的参与者：${waiting.join(', ') || '（未知）'}`,
-            '',
-            '中枢不会自动跳过任何人；如需推进请强制推进并说明理由。',
-            `处理入口：${this.publicBaseUrl()}/collab.html?session=${session.sessionId}`
-          ].join('\n')
-        });
-      }
-    } catch (error) {
-      console.error(`Collaboration mail notification failed: ${(error as Error).message}`);
-    }
-  }
-  /** One collaboration mail per session per cooldown window; anything suppressed is still visible on the board. */
-  private allowCollabMail(sessionId: string) {
-    const last = this.collabMailAt.get(sessionId) ?? 0,
-      now = Date.now();
-    if (now - last < this.collabMailCooldownMs) {
-      console.error(
-        `Collaboration mail for session ${sessionId} suppressed by the cooldown window; see /collab.html?session=${sessionId}`
-      );
-      return false;
-    }
-    this.collabMailAt.set(sessionId, now);
-    if (this.collabMailAt.size > 500)
-      for (const [key, at] of this.collabMailAt)
-        if (now - at > this.collabMailCooldownMs) this.collabMailAt.delete(key);
-    return true;
-  }
   async stop() {
-    if (this.collabStallTimer) clearInterval(this.collabStallTimer);
-    this.collabStallTimer = undefined;
-    this.unsubscribeCollab?.();
-    this.unsubscribeCollab = undefined;
     await this.schedules.stop();
     await this.orchestratorHub.stop();
-    await this.collabDispatcher.stop();
-    this.collab.shutdown();
     this.unsubscribeMetadata?.();
     this.unsubscribeMetadata = undefined;
     this.voice?.close();
@@ -633,11 +445,6 @@ export class RemotePiServer {
     this.agentIndexJobs.set(agentId, job);
     return job;
   }
-  private async resolveWorkspaceCwd(workspaceId: string, relativeCwd: string) {
-    const workspace = this.workspaces.get(workspaceId);
-    if (!workspace) throw Object.assign(new Error('Workspace not found'), {code: 'WORKSPACE_NOT_FOUND'});
-    return this.workspaces.resolve(workspace, relativeCwd || '.');
-  }
   /** Without a pairing code the only boundary left is the browser's: loopback Host and, if sent, a loopback Origin. */
   private localRequest(req: http.IncomingMessage) {
     if (!isLoopbackHost(String(req.headers.host ?? ''))) return false;
@@ -700,33 +507,6 @@ export class RemotePiServer {
         const lockedFor = this.loginLimiter.recordFailure(key);
         if (lockedFor > 0) res.setHeader('retry-after', String(Math.ceil(lockedFor / 1000)));
         return json(res, 401, {error: {code: 'UNAUTHORIZED', message: 'Invalid token', requestId}});
-      }
-      if (parts[0] === 'api' && parts[1] === 'v1' && parts[2] === 'collab') {
-        const key = this.clientKey(req),
-          retryAfter = this.loginLimiter.retryAfterMs(key);
-        if (retryAfter > 0) {
-          res.setHeader('retry-after', String(Math.ceil(retryAfter / 1000)));
-          return json(res, 429, {
-            error: {
-              code: 'TOO_MANY_ATTEMPTS',
-              message: `Too many failed attempts. Retry in ${Math.ceil(retryAfter / 1000)} seconds`,
-              requestId
-            }
-          });
-        }
-        const header = String(req.headers.authorization ?? ''),
-          token = header.startsWith('Bearer ') ? header.slice(7) : '';
-        const result = await this.collabRouter.handle({
-          method: req.method ?? 'GET',
-          url: u,
-          parts,
-          token,
-          body: () => readJsonBody(req)
-        });
-        if (!result) return json(res, 404, {error: {code: 'NOT_FOUND', message: 'Not found', requestId}});
-        if (result.authFailed) this.loginLimiter.recordFailure(key);
-        else this.loginLimiter.clear(key);
-        return json(res, result.status, result.payload);
       }
       const role = await this.authRole(req.headers.authorization);
       if (!role)

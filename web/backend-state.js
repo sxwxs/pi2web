@@ -119,9 +119,8 @@
   }
 
   /**
-   * The console and the collaboration page share one saved connection list, so neither page
-   * may read a private format. An explicitly stored list stays authoritative, including when
-   * it is empty; the single-backend format is migrated only when no list exists yet.
+   * An explicitly stored connection list stays authoritative, including when it is empty; the
+   * legacy single-backend format is migrated only when no list exists yet.
    */
   function savedConnections(storage, origin) {
     const stored = storedConnections(storage);

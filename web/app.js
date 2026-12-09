@@ -131,8 +131,7 @@
       enabled: false,
       aggregationDelaySeconds: 0,
       includeResponse: true,
-      includeSessionDetails: true,
-      collabEscalations: true
+      includeSessionDetails: true
     }
   };
   $('pairBase').value = state.backends[0]?.base || location.origin;
@@ -3744,13 +3743,11 @@
     $('mailAggregationDelay').value = String(settings.aggregationDelaySeconds ?? 0);
     $('mailIncludeResponse').checked = Boolean(settings.includeResponse);
     $('mailIncludeSessionDetails').checked = Boolean(settings.includeSessionDetails);
-    $('mailCollabEscalations').checked = Boolean(settings.collabEscalations);
     for (const id of [
       'mailNotificationEnabled',
       'mailAggregationDelay',
       'mailIncludeResponse',
       'mailIncludeSessionDetails',
-      'mailCollabEscalations',
       'configSave'
     ]) {
       $(id).disabled = !available;
@@ -3980,8 +3977,7 @@
         enabled: $('mailNotificationEnabled').checked,
         aggregationDelaySeconds: delay,
         includeResponse: $('mailIncludeResponse').checked,
-        includeSessionDetails: $('mailIncludeSessionDetails').checked,
-        collabEscalations: $('mailCollabEscalations').checked
+        includeSessionDetails: $('mailIncludeSessionDetails').checked
       });
       if (primaryBackend()?.id !== backend.id || state.mailBackendId !== backend.id) return;
       state.mailSettings = result.settings;

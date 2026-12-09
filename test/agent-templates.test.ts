@@ -322,9 +322,9 @@ describe('SDK backend system prompt', () => {
     process.env.PI_CODING_AGENT_DIR = agentDir;
     await mkdir(agentDir, {recursive: true});
     await writeFile(path.join(agentDir, 'APPEND_SYSTEM.md'), 'GLOBAL-APPEND-MARKER');
-    const promptOf = async (options: Parameters<typeof createSdkBackend>[5]) => {
-      const backend = await createSdkBackend('t', cwd, undefined, 'default', undefined, options).catch(
-        (error: any) => (error.code === 'PI_MODEL_UNAVAILABLE' ? undefined : Promise.reject(error))
+    const promptOf = async (options: Parameters<typeof createSdkBackend>[4]) => {
+      const backend = await createSdkBackend('t', cwd, undefined, 'default', options).catch((error: any) =>
+        error.code === 'PI_MODEL_UNAVAILABLE' ? undefined : Promise.reject(error)
       );
       if (!backend) return undefined;
       try {

@@ -221,7 +221,7 @@ describe('scheduled agents', () => {
     }
   });
 
-  it('aborts timed-out scheduled runs, records timed_out status, alerts WS/mail regardless of collabEscalations, and supports clearing workspace + stopping mid-run', async () => {
+  it('aborts timed-out scheduled runs, records timed_out status, alerts WS/mail directly, and supports clearing workspace + stopping mid-run', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'pi2web-sched-edge-'));
     const dataDir = path.join(root, 'data');
     const wsDir = path.join(root, 'ws');
@@ -235,8 +235,7 @@ describe('scheduled agents', () => {
         return new Response(JSON.stringify({ok: true}), {status: 200});
       }) as typeof fetch
     );
-    // Explicitly disable legacy collabEscalations to verify schedule mail still goes through.
-    mailNotifier.updateSettings({enabled: true, collabEscalations: false});
+    mailNotifier.updateSettings({enabled: true});
 
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
@@ -324,7 +323,7 @@ describe('scheduled agents', () => {
       {timeout: 3000}
     );
 
-    // Timeout produces both a schema-valid WS schedule_event and a direct email (even with collabEscalations=false).
+    // Timeout produces both a schema-valid WS schedule_event and a direct email.
     await vi.waitFor(() => expect(wsMessages.some(m => m.type === 'schedule_event')).toBe(true));
     const schedFrame = wsMessages.find(m => m.type === 'schedule_event');
     expect(Check(schema as any, schedFrame)).toBe(true);

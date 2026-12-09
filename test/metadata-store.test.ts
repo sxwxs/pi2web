@@ -151,4 +151,24 @@ describe('SQLite metadata store', () => {
     expect(store.listSessions(dir, 1)).toMatchObject([{id: 'second', messageCount: 2}]);
     expect(store.hasSession(dir, first)).toBe(true);
   });
+
+  it('loads legacy collab agent profiles as default after reopening', async () => {
+    const {dir, store} = await open(),
+      workspace = {
+        id: 'workspace-1',
+        label: 'Workspace',
+        rootPath: dir,
+        createdAt: '2026-01-01T00:00:00.000Z'
+      };
+    store.saveWorkspace(workspace);
+    store.saveAgent(agent('legacy', workspace.id, '2026-01-02T00:00:00.000Z'));
+    store.connection.prepare("UPDATE agents SET profile='collab' WHERE id=?").run('legacy');
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+
+    const reopened = new MetadataStore(dir);
+    reopened.init();
+    stores.push(reopened);
+    expect(reopened.listAgents()).toMatchObject([{agentId: 'legacy', profile: 'default'}]);
+  });
 });

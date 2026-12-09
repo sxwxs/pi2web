@@ -134,7 +134,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
           ),
           workspaceId: Type.Optional(Type.String()),
           cwd: Type.Optional(Type.String({description: 'Filter by cwd prefix'})),
-          profile: Type.Optional(StringEnum(['default', 'collab', 'orchestrator'] as const)),
+          profile: Type.Optional(StringEnum(['default', 'orchestrator'] as const)),
           includeSelf: Type.Optional(
             Type.Boolean({description: 'Include this orchestrator agent (default false)'})
           )
