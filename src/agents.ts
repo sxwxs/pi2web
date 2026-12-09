@@ -282,7 +282,7 @@ export class MockBackend implements AgentBackend {
     return {model: null, models: [], thinkingLevel: 'off', thinkingLevels: ['off'], supportsThinking: false};
   }
   async getSession() {
-    return {...(await this.getSessionInfo()), entries: [...this.entries], tree: []};
+    return {...(await this.getSessionInfo()), entries: [...this.entries]};
   }
   async getSessionInfo() {
     return {
