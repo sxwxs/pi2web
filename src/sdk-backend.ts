@@ -256,11 +256,12 @@ export class SdkBackend implements AgentBackend {
     this.session.abortBash();
   }
   async getSession() {
+    // No getTree(): it nests one level per entry, so JSON.stringify overflows the stack on a long session.
+    // Clients rebuild the tree from the entries' parentId.
     return {
       ...(await this.getSessionInfo()),
       leafId: this.session.sessionManager.getLeafId(),
       entries: this.session.sessionManager.getEntries(),
-      tree: this.session.sessionManager.getTree(),
       userMessages: this.session.getUserMessagesForForking()
     };
   }
