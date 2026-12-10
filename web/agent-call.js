@@ -320,10 +320,14 @@
       try {
         await start(current);
       } catch (error) {
-        // The page gave up (say, a timeout); the server must not go on connecting a call nobody hears.
-        // Without an id this ends only a call this page holds: a failed queued call stays queued.
-        void command(current.backendId, {type: 'call_hangup'}).catch(() => {});
-        if (active === current) cleanup(`接通失败：${error.message}`);
+        // Only for the page's current call: one hung up or cut off before has been ended already, and an
+        // id-less hang-up now would end the call that replaced it.
+        if (active === current) {
+          // The page gives up (say, a timeout); the server must not go on connecting a call nobody hears.
+          // Without an id this ends only a call this page holds: a failed queued call stays queued.
+          void command(current.backendId, {type: 'call_hangup'}).catch(() => {});
+          cleanup(`接通失败：${error.message}`);
+        }
         return;
       }
       current.connected = true;

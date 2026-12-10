@@ -388,6 +388,30 @@ describe('call queue and a text call', () => {
     }
   });
 
+  it('does not let a call that was cut off end the call that replaced it', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = controller();
+      h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+      const first = h.button('接听').onclick!();
+      // The connection drops while the first call connects; its request is left waiting.
+      h.calls.backendGone('bk', '连接已断开，通话已结束');
+      await vi.advanceTimersByTimeAsync(10_000);
+      // Reconnected, another call is answered and connects.
+      h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [{...h.queued, id: 'call-2'}]});
+      const second = h.button('接听').onclick!();
+      h.reply(h.sent.filter(message => message.type === 'call_answer').at(-1).requestId);
+      await second;
+      // The first request times out now: it must leave the second call alone.
+      await vi.advanceTimersByTimeAsync(90_000);
+      await first;
+      expect(h.calls.active()).toBe(true);
+      expect(h.sent.some(message => message.type === 'call_hangup')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('holds the microphone against dictation from answer to hang-up, also while connecting', () => {
     const h = controller();
     h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
