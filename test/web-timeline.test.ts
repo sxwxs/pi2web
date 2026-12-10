@@ -143,7 +143,8 @@ function setup(olderPages: any[] = []) {
     sendFocus = vi.fn(() => true),
     restoreExtensionRequests = vi.fn(),
     renderTranscriptEvent = vi.fn(),
-    showUncertainSend = vi.fn();
+    showUncertainSend = vi.fn(),
+    markViewedSeen = vi.fn();
   const api = runInNewContext(
     `${timelineSource}\n({loadTimeline, handleDetail, addCard, refreshToolCards, followLatest, onMessagesScroll, onMessagesResize})`,
     {
@@ -156,6 +157,7 @@ function setup(olderPages: any[] = []) {
       restoreExtensionRequests,
       renderTranscriptEvent,
       showUncertainSend,
+      markViewedSeen,
       toast: vi.fn(),
       requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
       cancelAnimationFrame: (id: any) => clearTimeout(id),
@@ -190,6 +192,7 @@ function setup(olderPages: any[] = []) {
     messages,
     jump,
     state,
+    markViewedSeen,
     requestAgent,
     sendFocused,
     sendFocus,
@@ -230,6 +233,8 @@ describe('timeline rendering', () => {
   it('shows the snapshot, groups activity, and loads a large body once when expanded', async () => {
     const ui = setup();
     ui.open([user, call, result]);
+    // Only now is the latest result on screen.
+    expect(ui.markViewedSeen).toHaveBeenCalledOnce();
     expect(ui.body('e1')).toBe('hi');
     // The call and its result are one card.
     expect(ui.summary('e2.0')).toBe('✓ bash · npm test');

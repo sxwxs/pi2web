@@ -157,6 +157,7 @@ export class RemotePiServer {
       metadata: this.metadata,
       templates: this.templates,
       mailNotifier: this.mailNotifier,
+      onAgentRemoved: agentId => this.agentRemoved(agentId),
       tickMs: options.schedulerTickMs,
       log: message => console.error(message)
     });
@@ -174,7 +175,8 @@ export class RemotePiServer {
       recordUserPrompt: (agentId, text) => {
         this.voice?.recordUserPrompt(agentId, text);
         this.sessionNamer?.recordUserPrompt(agentId, text);
-      }
+      },
+      onAgentRemoved: agentId => this.agentRemoved(agentId)
     });
     this.calls = new AgentCallService({
       agents: this.agents,
@@ -317,6 +319,12 @@ export class RemotePiServer {
     } catch (error) {
       console.error(`Unable to record prompt history: ${(error as Error).message}`);
     }
+  }
+  /** Every way an Agent is archived (Web UI, orchestrator, scheduler) ends what refers to it. */
+  private agentRemoved(agentId: string) {
+    this.orchestratorHub.handleAgentRemoved(agentId);
+    this.unseen.forget(agentId);
+    this.calls.handleAgentRemoved(agentId);
   }
   /** A message the user confirmed on a call: sent like a typed prompt, queued while the Agent runs. */
   private async sendPrompt(agentId: string, message: string) {
@@ -747,11 +755,7 @@ export class RemotePiServer {
         metadata: this.metadata,
         workspaces: this.workspaces,
         orchestratorDir: this.orchestratorDir,
-        onAgentRemoved: (agentId: string) => {
-          this.orchestratorHub.handleAgentRemoved(agentId);
-          this.unseen.forget(agentId);
-          this.calls.handleAgentRemoved(agentId);
-        },
+        onAgentRemoved: (agentId: string) => this.agentRemoved(agentId),
         voice: this.voice,
         sottoStt: this.sottoStt,
         sessionNamer: this.sessionNamer,

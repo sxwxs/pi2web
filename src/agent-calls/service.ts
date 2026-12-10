@@ -428,7 +428,7 @@ export class AgentCallService {
       if (call.state === 'queued') {
         this.calls = this.calls.filter(item => item !== call);
         this.changed();
-      } else void this.finish(call, 'hangup', undefined, 'Agent removed');
+      } else void this.finish(call, 'hangup', undefined, 'Agent 已被归档');
   }
   private async finish(call: Call, outcome: CallEndOutcome, summary?: string, reason?: string) {
     if (!this.calls.includes(call)) return;

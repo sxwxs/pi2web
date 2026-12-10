@@ -2632,6 +2632,8 @@
     saveTimelineCache();
     // A reconnect or branch switch re-renders; a reader scrolled up keeps their place.
     if (state.followOutput) followLatest();
+    // Now the latest result is on screen.
+    markViewedSeen();
   }
   async function loadOlderItems(limit = TIMELINE_PAGE) {
     const timeline = state.timeline;
@@ -2913,11 +2915,16 @@
     if (state.agent?.agentId === agentId) renderAdviceBar();
   }
   // ---- Unseen results: a finished run whose session no device has shown since.
-  /** The Agent's transcript is on screen: selected, the page visible, and on a phone its view open. */
+  /**
+   * The Agent's transcript is on screen: selected, its snapshot rendered (not loading, failed or from
+   * before a reconnect), the page visible, and on a phone its view open.
+   */
   function agentInView(agentId) {
     return (
       state.selectedKind === 'agent' &&
       state.agent?.agentId === agentId &&
+      state.timeline?.agentId === agentId &&
+      state.timeline.ready &&
       document.visibilityState === 'visible' &&
       (!isMobile() || state.mobileView === 'agent')
     );

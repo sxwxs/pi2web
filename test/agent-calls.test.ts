@@ -533,6 +533,46 @@ class ControlledBackend extends MockBackend {
   }
 }
 
+describe('archiving an Agent', () => {
+  it('ends its call and forgets its unseen result, also when the orchestrator archives it', async () => {
+    const dir = tempDir('pi2web-calls-archive-');
+    await mkdir(path.join(dir, 'w'));
+    const workspaces = new WorkspaceStore(),
+      workspace = workspaces.add('w', path.join(dir, 'w'));
+    let backend!: ControlledBackend;
+    const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+    const fake = fakeConversations();
+    const server = new RemotePiServer({
+      port: 0,
+      dataDir: path.join(dir, 'data'),
+      workspaces,
+      agents,
+      callConversationFactory: fake.factory,
+      callRingDelayMs: 0
+    });
+    await server.auth.init();
+    await server.start();
+    cleanups.push(() => server.stop());
+    server.calls.updateSettings({enabled: true});
+    const agent = await agents.create(workspace.id);
+    backend.publish({type: 'agent_start'});
+    backend.publish({
+      type: 'message_end',
+      message: {role: 'assistant', content: [{type: 'text', text: 'done'}]}
+    });
+    backend.publish({type: 'agent_settled'});
+    await waitFor(() => server.calls.views().length === 1);
+    await server.calls.answer(server.calls.views()[0].id, 'phone');
+    await server.orchestratorService.controlAgent('orchestrator-1', {
+      agentId: agent.agentId,
+      action: 'archive'
+    });
+    await waitFor(() => fake.created[0].disposed);
+    expect(server.unseen.all()).toEqual([]);
+    expect(server.calls.history()[0]).toMatchObject({outcome: 'hangup', summary: 'Agent 已被归档'});
+  });
+});
+
 describe('calls over the WebSocket', () => {
   it('shows the queue to every client and the conversation only to the one that answered', async () => {
     const dir = tempDir('pi2web-calls-ws-');

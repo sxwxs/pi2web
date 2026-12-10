@@ -370,6 +370,24 @@ describe('call queue and a text call', () => {
     expect(h.elements.callPanel.all().find(el => el.id === 'callInput')!.value).toBe('');
   });
 
+  it('hangs up its server-side call when the page gives up connecting (a timeout)', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = controller();
+      h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+      const answered = h.button('接听').onclick!();
+      await vi.advanceTimersByTimeAsync(90_000);
+      await answered;
+      expect(h.calls.active()).toBe(false);
+      expect(h.host.toast).toHaveBeenCalledWith('接通失败：请求超时');
+      // Without an id: whatever this page holds, but not the queued call itself.
+      expect(h.sent.at(-1).type).toBe('call_hangup');
+      expect(h.sent.at(-1).callId).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('holds the microphone against dictation from answer to hang-up, also while connecting', () => {
     const h = controller();
     h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});

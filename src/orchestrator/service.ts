@@ -23,6 +23,8 @@ export type OrchestratorServiceDeps = {
   ensureSessionIndex: (workspace: Workspace, cwd: string, force?: boolean) => Promise<void>;
   indexAgentSession: (agentId: string) => Promise<void>;
   recordUserPrompt?: (agentId: string, text: string) => void;
+  /** Server-wide cleanup for an archived Agent (watches, unseen result, calls). */
+  onAgentRemoved: (agentId: string) => void;
 };
 
 export type CreateWorkerInput = {
@@ -627,7 +629,7 @@ export class OrchestratorService {
       case 'archive': {
         const record = await this.deps.agents.archive(input.agentId);
         this.deps.metadata.archiveAgent(record);
-        this.deps.orchestratorHub.handleAgentRemoved(input.agentId);
+        this.deps.onAgentRemoved(input.agentId);
         return {agentId: input.agentId, archived: true};
       }
       default:
