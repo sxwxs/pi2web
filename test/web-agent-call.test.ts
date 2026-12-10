@@ -306,26 +306,64 @@ describe('call queue and a text call', () => {
     expect(h.calls.active()).toBe(false);
   });
 
-  it('gives a requested call the id from its own reply, not a later call’s', async () => {
+  it('counts a requested call’s events only from its own reply on, never a previous call’s', async () => {
     const h = controller();
+    const event = (callId: string, value: any) =>
+      h.calls.handleMessage({type: 'call_event', backendId: 'bk', callId, event: value});
     const first = h.calls.request('bk:agent-1');
     const firstRequest = h.sent.at(-1).requestId;
     await h.flush();
     h.button('挂断').onclick!();
     const second = h.calls.request('bk:agent-1');
-    // The first request answers only now, while the second call is connecting.
+    const secondRequest = h.sent.at(-1).requestId;
+    // Late messages of the first call while the second one connects: its end, and its reply.
+    event('call-A', {type: 'ended', outcome: 'hangup'});
     h.reply(firstRequest, {callId: 'call-A'});
     await first;
-    h.calls.handleMessage({
-      type: 'call_event',
-      backendId: 'bk',
-      callId: 'call-B',
-      event: {type: 'assistant_delta', delta: '第二通电话'}
-    });
-    expect(texts(h.elements.callPanel)).toContain('第二通电话');
-    const secondRequest = h.sent.filter(message => message.type === 'call_request').at(-1).requestId;
-    h.reply(secondRequest, {callId: 'call-B'});
+    await h.flush();
+    expect(h.calls.active()).toBe(true);
+    event('call-B', {type: 'assistant_delta', delta: '太早了'});
+    h.reply(secondRequest, {callId: 'call-B', model: 'p/sonnet'});
     await second;
+    event('call-A', {type: 'assistant_delta', delta: '不是这通'});
+    event('call-B', {type: 'assistant_delta', delta: '第二通电话'});
+    const shown = texts(h.elements.callPanel).join('\n');
+    expect(shown).toContain('第二通电话');
+    expect(shown).toContain('p/sonnet');
+    expect(shown).not.toContain('不是这通');
+  });
+
+  it('keeps what was typed until the call is connected', async () => {
+    const h = controller();
+    h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+    const answered = h.button('接听').onclick!();
+    const input = h.elements.callPanel.all().find(el => el.id === 'callInput')!;
+    const form = h.elements.callPanel.all().find(el => el.tagName === 'form')!;
+    input.value = '先别汇报，直接说结论';
+    form.onsubmit!({preventDefault: vi.fn()});
+    expect(input.value).toBe('先别汇报，直接说结论');
+    expect(h.host.toast).toHaveBeenCalledWith('还在接通，接通后再发送');
+    expect(h.sent.some(message => message.type === 'call_say')).toBe(false);
+    h.reply(h.sent.find(message => message.type === 'call_answer').requestId);
+    await answered;
+    form.onsubmit!({preventDefault: vi.fn()});
+    expect(h.sent.at(-1)).toMatchObject({type: 'call_say', callId: 'call-1', text: '先别汇报，直接说结论'});
+  });
+
+  it('holds the microphone against dictation from answer to hang-up, also while connecting', () => {
+    const h = controller();
+    h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+    expect(h.calls.micBusy()).toBe(false);
+    void h.button('接听').onclick!();
+    expect(h.calls.micBusy()).toBe(true);
+    h.button('挂断').onclick!();
+    expect(h.calls.micBusy()).toBe(false);
+  });
+
+  it('does not make the panel a live region: it redraws twice a second', () => {
+    const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+    expect(html).toMatch(/<div id="callPanel"[^>]*>/);
+    expect(html.match(/<div id="callPanel"[^>]*>/)![0]).not.toContain('aria-live');
   });
 
   it('releases the microphone when its setup fails or the call ends during it', async () => {

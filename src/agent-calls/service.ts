@@ -288,7 +288,10 @@ export class AgentCallService {
     return call;
   }
 
-  /** Call me about this Agent now: answers its queued call, or starts one for any Agent. */
+  /**
+   * Call me about this Agent now: answers its queued call, or starts one for any Agent. The reply is how
+   * the client learns which call is its own (events that arrive before it may belong to an earlier one).
+   */
   async request(agentId: string, owner: string) {
     this.deps.agents.get(agentId);
     const call =
@@ -300,7 +303,7 @@ export class AgentCallService {
       this.calls.unshift(call);
     }
     await this.answer(call.id, owner);
-    return call.id;
+    return {callId: call.id, ...(call.model ? {model: call.model} : {})};
   }
   async answer(callId: string, owner: string) {
     const call = this.find(callId);

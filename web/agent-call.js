@@ -296,7 +296,7 @@
     }
     async function begin(call, start) {
       if (active) return host.toast('已有通话进行中');
-      // A queued call's id is known; a requested one learns it from its first event or the reply.
+      // A queued call's id is known; a requested one learns it from the reply to its request.
       active = newActive(call.backendId, call.id ?? null, call.agentKey, callName(call));
       const current = active;
       collapsed = false;
@@ -323,6 +323,7 @@
         if (active === current) cleanup(`接通失败：${error.message}`);
         return;
       }
+      current.connected = true;
       if (active === current && current.speaker)
         startMic(current).catch(error => {
           if (active === current) note(current, `麦克风不可用（${error.message}），可以打字`);
@@ -338,7 +339,8 @@
       const {backendId, remoteId} = host.splitKey(agentKey);
       return begin({backendId, agentKey, agentId: remoteId}, async current => {
         const data = await command(backendId, {type: 'call_request', agentId: remoteId});
-        current.callId ??= data.callId;
+        current.callId = data.callId;
+        current.model ??= data.model;
       });
     }
     async function decline(call) {
@@ -369,7 +371,7 @@
     async function say(text) {
       const current = active,
         value = String(text || '').trim();
-      if (!current?.callId || !value) return;
+      if (!current?.connected || !value) return;
       current.thinking = true;
       try {
         await command(current.backendId, {type: 'call_say', callId: current.callId, text: value});
@@ -379,9 +381,9 @@
     }
     function onCallEvent(backendId, callId, event) {
       const current = active;
-      if (!current || current.backendId !== backendId || (current.callId && current.callId !== callId))
-        return;
-      current.callId ??= callId;
+      // Until a requested call knows its id, nothing is its own: a late event of the previous call
+      // (its "ended") must not be taken for it.
+      if (!current || current.backendId !== backendId || !current.callId || current.callId !== callId) return;
       if (event.type === 'connected') {
         if (event.model) current.model = event.model;
       } else if (event.type === 'assistant_delta') {
@@ -562,7 +564,7 @@
     const phase = current =>
       current.ending
         ? '正在结束'
-        : !current.callId
+        : !current.connected
           ? '正在接通…'
           : current.speaker?.speaking
             ? '正在说'
@@ -660,6 +662,8 @@
           className: 'call-say',
           onsubmit: event => {
             event.preventDefault();
+            // Nobody to say it to yet: keep the draft.
+            if (!active?.connected) return host.toast('还在接通，接通后再发送');
             const text = input.value;
             input.value = '';
             void say(text);
@@ -724,8 +728,11 @@
       request,
       expand,
       render,
-      /** The call holds Sotto's single recognition stream: dictation must wait. */
-      micBusy: () => !!active?.mic,
+      /**
+       * From answer to hang-up the call holds the microphone and Sotto's single recognition stream,
+       * including while the browser asks for microphone permission: dictation must wait.
+       */
+      micBusy: () => !!active,
       active: () => !!active
     };
   }

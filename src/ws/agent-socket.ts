@@ -293,8 +293,7 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           const calls = ctx.calls,
             callId = String(m.callId ?? '');
           let data: unknown;
-          if (m.type === 'call_request')
-            data = {callId: await calls.request(String(m.agentId ?? ''), socketId)};
+          if (m.type === 'call_request') data = await calls.request(String(m.agentId ?? ''), socketId);
           else if (m.type === 'call_answer') await calls.answer(callId, socketId);
           else if (m.type === 'call_decline') calls.decline(callId);
           else if (m.type === 'call_hangup') await calls.hangup(callId, socketId);

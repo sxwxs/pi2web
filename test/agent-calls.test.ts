@@ -294,7 +294,8 @@ describe('AgentCallService', () => {
     await waitFor(() => !h.calls.views().length);
     expect(h.unseen.get(h.agent.agentId)).toBeDefined();
 
-    const callId = await h.calls.request(h.agent.agentId, 'phone');
+    const {callId, model} = await h.calls.request(h.agent.agentId, 'phone');
+    expect(model).toBe('faux/call');
     await h.calls.hangup(callId, 'phone');
     expect(h.fake.created[1].disposed).toBe(true);
     await h.calls.request(h.agent.agentId, 'phone');
