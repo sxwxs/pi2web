@@ -41,7 +41,8 @@ export function buildCallBriefing(input: CallBriefingInput) {
   const replyIds = new Set(reply.map(item => item.id));
   const errorIndex = lastIndex(run, item => item.kind === 'error'),
     lastError = errorIndex >= 0 ? run[errorIndex] : undefined;
-  const outcome = input.outcome ?? (errorIndex > lastTool ? 'error' : 'completed');
+  // Pi keeps a failed attempt in the history when it retries: only an error at the very end failed the run.
+  const outcome = input.outcome ?? (run.at(-1)?.kind === 'error' ? 'error' : 'completed');
 
   const results = new Map<string, string | undefined>();
   for (const item of run) if (item.kind === 'tool_result') results.set(item.toolCallId ?? '', item.status);

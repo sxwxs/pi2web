@@ -52,7 +52,8 @@ function setup() {
   }
   const backend = {id: 'bk', base: 'https://host', status: 'connected', token: 'token', ws: null};
   const loadTimeline = vi.fn(),
-    toast = vi.fn();
+    toast = vi.fn(),
+    agentCalls = {backendGone: vi.fn()};
   const api = runInNewContext(`${composerSource}\n${socketSource}\n({connectSocket})`, {
     state,
     $: (id: string) => elements[id],
@@ -72,7 +73,9 @@ function setup() {
     updateHeaderStatus: vi.fn(),
     loadTimeline,
     sendFocus: vi.fn(),
-    handleAgentEvent: vi.fn()
+    handleAgentEvent: vi.fn(),
+    agentCalls,
+    setTimeout: vi.fn()
   });
   return {
     state,
@@ -86,10 +89,24 @@ function setup() {
     backend,
     loadTimeline,
     toast,
+    agentCalls,
     submit: () => prompt.onsubmit({preventDefault: vi.fn()}),
     ...api
   };
 }
+
+describe('Agent socket', () => {
+  it("ends this page's call when the socket drops: the server hung up with it", () => {
+    const ui = setup();
+    ui.connectSocket(ui.backend);
+    const stale = ui.sockets[0];
+    ui.connectSocket(ui.backend);
+    stale.onclose(); // An old socket closing later must not end a call on the new one.
+    expect(ui.agentCalls.backendGone).not.toHaveBeenCalled();
+    ui.sockets[1].onclose();
+    expect(ui.agentCalls.backendGone).toHaveBeenCalledExactlyOnceWith('bk', '连接已断开，通话已结束');
+  });
+});
 
 describe('prompt send acknowledgement', () => {
   it('clears the composer synchronously, so a double submit does not send twice', async () => {

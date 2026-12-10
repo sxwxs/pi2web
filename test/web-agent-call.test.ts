@@ -153,15 +153,51 @@ describe('Speaker', () => {
 });
 
 describe('call queue and a text call', () => {
-  function controller() {
-    const loaded = load();
+  /** With `voice`, a local Sotto, a microphone whose worklet module loads when the test says so. */
+  function controller({voice = false} = {}) {
+    const track = {stop: vi.fn()};
+    const worklet = {
+      load: undefined as undefined | {resolve: () => void; reject: (error: Error) => void}
+    };
+    const sockets: any[] = [];
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 0;
+      close = vi.fn();
+      constructor(public url: string) {
+        sockets.push(this);
+      }
+    }
+    const loaded = load(
+      voice
+        ? {
+            navigator: {mediaDevices: {getUserMedia: vi.fn(async () => ({getTracks: () => [track]}))}},
+            fetch: vi.fn(async () => {
+              throw new Error('offline');
+            }),
+            WebSocket: FakeSocket
+          }
+        : {}
+    );
+    if (voice) {
+      loaded.window.AudioWorkletNode = class {};
+      loaded.window.AudioContext = class {
+        currentTime = 0;
+        sampleRate = 48000;
+        audioWorklet = {
+          addModule: () => new Promise<void>((resolve, reject) => (worklet.load = {resolve, reject}))
+        };
+        resume = async () => {};
+        close = async () => {};
+      };
+    }
     const sent: any[] = [];
     const host = {
       send: vi.fn((backendId: string, message: any) => {
         sent.push({backendId, ...message});
         return true;
       }),
-      speechBackend: () => null,
+      speechBackend: () => (voice ? {base: 'http://local', token: ''} : null),
       voice: () => '',
       agent: (key: string) => (key === 'bk:agent-1' ? {agentId: key, sessionName: '登录页'} : undefined),
       agentKey: (backendId: string, id: string) => `${backendId}:${id}`,
@@ -182,7 +218,9 @@ describe('call queue and a text call', () => {
     };
     const reply = (requestId: string, data?: unknown) =>
       calls.handleMessage({type: 'command_result', requestId, success: true, data});
-    return {...loaded, calls, host, sent, queued, reply};
+    const button = (text: string) => loaded.elements.callPanel.all().find(el => el.textContent === text)!;
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    return {...loaded, calls, host, sent, queued, reply, button, flush, track, worklet, sockets};
   }
 
   it('announces a new call once, not calls that were waiting before the page connected', () => {
@@ -252,6 +290,63 @@ describe('call queue and a text call', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(h.calls.active()).toBe(false);
     expect(h.elements.callPanel.hidden).toBe(true);
+  });
+
+  it('hangs up a call that is still connecting: with its id when queued, without one when requested', async () => {
+    const h = controller();
+    h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+    void h.button('接听').onclick!();
+    h.button('挂断').onclick!();
+    expect(h.sent.at(-1)).toMatchObject({type: 'call_hangup', callId: 'call-1'});
+    void h.calls.request('bk:agent-1');
+    await h.flush();
+    h.button('挂断').onclick!();
+    expect(h.sent.at(-1).type).toBe('call_hangup');
+    expect(h.sent.at(-1).callId).toBeUndefined();
+    expect(h.calls.active()).toBe(false);
+  });
+
+  it('gives a requested call the id from its own reply, not a later call’s', async () => {
+    const h = controller();
+    const first = h.calls.request('bk:agent-1');
+    const firstRequest = h.sent.at(-1).requestId;
+    await h.flush();
+    h.button('挂断').onclick!();
+    const second = h.calls.request('bk:agent-1');
+    // The first request answers only now, while the second call is connecting.
+    h.reply(firstRequest, {callId: 'call-A'});
+    await first;
+    h.calls.handleMessage({
+      type: 'call_event',
+      backendId: 'bk',
+      callId: 'call-B',
+      event: {type: 'assistant_delta', delta: '第二通电话'}
+    });
+    expect(texts(h.elements.callPanel)).toContain('第二通电话');
+    const secondRequest = h.sent.filter(message => message.type === 'call_request').at(-1).requestId;
+    h.reply(secondRequest, {callId: 'call-B'});
+    await second;
+  });
+
+  it('releases the microphone when its setup fails or the call ends during it', async () => {
+    for (const ending of ['hang up', 'failure'] as const) {
+      const h = controller({voice: true});
+      h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+      const answered = h.button('接听').onclick!();
+      await h.flush();
+      h.reply(h.sent.find(message => message.type === 'call_answer').requestId);
+      await answered;
+      await h.flush();
+      expect(h.worklet.load).toBeDefined();
+      if (ending === 'hang up') {
+        h.button('挂断').onclick!();
+        h.worklet.load!.resolve();
+      } else h.worklet.load!.reject(new Error('module failed'));
+      await h.flush();
+      expect(h.track.stop).toHaveBeenCalled();
+      expect(h.sockets).toHaveLength(0);
+      if (ending === 'failure') expect(texts(h.elements.callPanel).join(' ')).toContain('麦克风不可用');
+    }
   });
 
   it('drops the call when its backend disconnects, and refuses a second call', async () => {

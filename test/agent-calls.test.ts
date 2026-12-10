@@ -91,6 +91,21 @@ describe('call briefing', () => {
     expect(text).not.toContain('好的，已完成第一版');
   });
 
+  it('reports a run that recovered from a provider error by retrying as completed', () => {
+    // Pi keeps the failed attempt in the history and retries.
+    const entries = [
+      entry({role: 'user', content: 'go'}),
+      entry({role: 'assistant', content: [{type: 'toolCall', id: 't', name: 'ls', arguments: {}}]}),
+      entry({role: 'toolResult', toolCallId: 't', toolName: 'ls', content: 'a', isError: false}),
+      entry({role: 'assistant', content: [], stopReason: 'error', errorMessage: 'overloaded'}),
+      entry({role: 'assistant', content: [{type: 'text', text: 'Done.'}]})
+    ];
+    const {text, outcome} = buildCallBriefing({entries, cwd: '/w'});
+    expect(outcome).toBe('completed');
+    expect(text).toContain('本轮结果：已完成');
+    expect(text).toContain('【Agent 的最终回复】\nDone.');
+  });
+
   it('reports a run that ended with a provider error', () => {
     const entries = [
       entry({role: 'user', content: 'go'}),
@@ -287,6 +302,50 @@ describe('AgentCallService', () => {
     await waitFor(() => h.fake.created[2].disposed);
     expect(h.unseen.get(h.agent.agentId)).toBeDefined();
     expect(h.calls.history().map(call => call.outcome)).toEqual(['hangup', 'hangup', 'later']);
+  });
+
+  it('marks only the reported result seen; one that finished during the call rings afterwards', async () => {
+    const h = await serviceHarness();
+    h.finish('第一轮完成');
+    await waitFor(() => h.calls.views().length === 1);
+    await h.calls.answer(h.calls.views()[0].id, 'phone');
+    // The user had the Agent do something small, and it finished before the goodbye.
+    await new Promise(resolve => setTimeout(resolve, 5));
+    h.finish('补充的测试也加好了');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(h.calls.views().map(call => call.state)).toEqual(['active']);
+    h.fake.created[0].options.tools.endCall('done', '已汇报');
+    h.fake.created[0].emit({type: 'turn_end'});
+    await waitFor(() => h.fake.created[0].disposed);
+    expect(h.unseen.get(h.agent.agentId)?.preview).toBe('补充的测试也加好了');
+    await waitFor(() => h.calls.views().length === 1);
+    expect(h.calls.views()[0]).toMatchObject({state: 'queued', result: {preview: '补充的测试也加好了'}});
+  });
+
+  it('hangs up the client’s own call while it is still connecting, before its id is known', async () => {
+    let connect!: () => void;
+    const fake = fakeConversations();
+    const h = await serviceHarness({
+      factory: async options => {
+        await new Promise<void>(resolve => (connect = resolve));
+        return fake.factory(options);
+      }
+    });
+    await h.calls.hangup('', 'phone'); // Nothing to hang up: no error.
+    const requested = h.calls.request(h.agent.agentId, 'phone');
+    await waitFor(() => connect);
+    await h.calls.hangup('', 'phone');
+    expect(h.calls.views()).toEqual([]);
+    connect();
+    await requested;
+    expect(fake.created[0].disposed).toBe(true);
+    // The line is free again.
+    connect = undefined as any;
+    const again = h.calls.request(h.agent.agentId, 'phone');
+    await waitFor(() => connect);
+    connect();
+    await again;
+    expect(h.calls.views('phone')[0]).toMatchObject({state: 'active', mine: true});
   });
 
   it('allows one connected call at a time and puts a failed automatic call back in the queue', async () => {

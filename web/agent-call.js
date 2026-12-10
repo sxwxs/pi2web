@@ -255,9 +255,10 @@
       }
       render();
     }
-    function backendGone(backendId) {
+    /** The backend, or only its socket, went away: the server has ended this page's call with it. */
+    function backendGone(backendId, reason = 'Backend 已断开，通话结束') {
       queues.delete(backendId);
-      if (active?.backendId === backendId) cleanup('Backend 已断开，通话结束');
+      if (active?.backendId === backendId) cleanup(reason);
       render();
     }
     function callName(call) {
@@ -269,11 +270,11 @@
       [...queues.values()].flat().some(call => call.state !== 'queued' && !call.mine);
 
     // ---- The call this page answered.
-    function newActive(backendId, agentKey, name) {
+    function newActive(backendId, callId, agentKey, name) {
       const Audio = window.AudioContext || window.webkitAudioContext;
       return {
         backendId,
-        callId: null,
+        callId,
         agentKey,
         name,
         startedAt: Date.now(),
@@ -295,7 +296,8 @@
     }
     async function begin(call, start) {
       if (active) return host.toast('已有通话进行中');
-      active = newActive(call.backendId, call.agentKey, callName(call));
+      // A queued call's id is known; a requested one learns it from its first event or the reply.
+      active = newActive(call.backendId, call.id ?? null, call.agentKey, callName(call));
       const current = active;
       collapsed = false;
       if (current.context) await current.context.resume().catch(() => {});
@@ -316,7 +318,7 @@
       ticker = setInterval(renderActive, 500);
       render();
       try {
-        await start();
+        await start(current);
       } catch (error) {
         if (active === current) cleanup(`接通失败：${error.message}`);
         return;
@@ -334,9 +336,9 @@
       const agent = host.agent(agentKey);
       if (!agent) return;
       const {backendId, remoteId} = host.splitKey(agentKey);
-      return begin({backendId, agentKey, agentId: remoteId}, async () => {
+      return begin({backendId, agentKey, agentId: remoteId}, async current => {
         const data = await command(backendId, {type: 'call_request', agentId: remoteId});
-        if (active && !active.callId) active.callId = data.callId;
+        current.callId ??= data.callId;
       });
     }
     async function decline(call) {
@@ -350,8 +352,11 @@
       const current = active;
       if (!current) return;
       cleanup();
-      if (current.callId)
-        await command(current.backendId, {type: 'call_hangup', callId: current.callId}).catch(() => {});
+      // Also while connecting, before the id is known: without one the server ends this page's own call.
+      await command(current.backendId, {
+        type: 'call_hangup',
+        ...(current.callId ? {callId: current.callId} : {})
+      }).catch(() => {});
     }
     function interrupt() {
       const current = active;
@@ -447,15 +452,22 @@
         audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}
       });
       if (active !== current) return stream.getTracks().forEach(track => track.stop());
+      // The call owns the microphone from here on, so every way it ends also releases it.
+      const mic = (current.mic = {stream, socket: null, source: null, node: null, sink: null, closed: false});
       const context = current.context;
-      if (context.audioWorklet && window.AudioWorkletNode)
-        await context.audioWorklet.addModule('/voice-pcm.js');
+      try {
+        if (context.audioWorklet && window.AudioWorkletNode)
+          await context.audioWorklet.addModule('/voice-pcm.js');
+      } catch (error) {
+        if (current.mic === mic) closeMic(current);
+        throw error;
+      }
+      if (active !== current || current.mic !== mic) return;
       const backend = current.speech,
-        socket = new WebSocket(
+        socket = (mic.socket = new WebSocket(
           backend.base.replace(/^http/, 'ws') + '/api/v1/transcribe/ws',
           backend.token ? ['access-token.' + backend.token] : []
-        );
-      const mic = (current.mic = {stream, socket, source: null, node: null, sink: null, closed: false});
+        ));
       const send = buffer => {
         if (socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 500000) return;
         // Silence while the Agent talks: it must not hear itself, and Sotto keeps its stream.
@@ -530,7 +542,7 @@
       mic.source?.disconnect();
       mic.node?.disconnect();
       mic.sink?.disconnect();
-      if (mic.socket.readyState <= WebSocket.OPEN) mic.socket.close();
+      if (mic.socket && mic.socket.readyState <= WebSocket.OPEN) mic.socket.close();
     }
     function cleanup(message = '') {
       const current = active;

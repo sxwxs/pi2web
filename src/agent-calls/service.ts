@@ -93,6 +93,8 @@ type Call = {
   sent: string[];
   model?: string;
   sessionName?: string;
+  /** `settledAt` of the unseen result the call reports, if there was one when it was answered. */
+  reported?: number;
 };
 
 export type AgentCallDeps = {
@@ -314,6 +316,7 @@ export class AgentCallService {
       const record = this.deps.agents.get(call.agentId).record,
         result = this.deps.unseen.get(call.agentId);
       call.sessionName = record.sessionName;
+      call.reported = result?.settledAt;
       const briefing = buildCallBriefing({
         entries: await this.deps.agents.branchEntries(call.agentId),
         sessionName: record.sessionName,
@@ -378,8 +381,12 @@ export class AgentCallService {
     this.calls = this.calls.filter(item => item !== call);
     this.changed();
   }
+  /** Without `callId`: the client's own call, whose id it may not know yet while it connects. */
   async hangup(callId: string, owner: string) {
-    const call = this.find(callId);
+    const call = callId
+      ? this.find(callId)
+      : this.calls.find(item => item.owner === owner && item.state !== 'queued');
+    if (!call) return;
     if (call.state === 'queued') return this.decline(callId);
     if (call.owner !== owner) throw fail('This call is connected on another client', 'CALL_NOT_OWNER');
     await this.finish(call, 'hangup');
@@ -418,7 +425,11 @@ export class AgentCallService {
     call.unsubscribe?.();
     const conversation = call.conversation;
     call.conversation = undefined;
-    if (outcome === 'done') this.deps.unseen.markSeen(call.agentId);
+    // Only the result that was reported: one that finished during the call is new, and rings in turn.
+    if (outcome === 'done' && call.reported !== undefined)
+      this.deps.unseen.markSeen(call.agentId, call.reported);
+    const newer = this.deps.unseen.get(call.agentId);
+    if (newer && newer.settledAt !== call.reported) this.ring(call.agentId);
     this.emit(call, {
       type: 'ended',
       outcome,

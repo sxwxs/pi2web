@@ -89,8 +89,12 @@ export class UnseenResults {
       preview: previewOf(reply.text)
     });
   }
-  /** A client showed the session, or a call reported it. Returns whether anything was unseen. */
-  markSeen(agentId: string) {
+  /**
+   * A client showed the session, or a call reported it. With `settledAt`, only that result: a newer
+   * one is still unseen. Returns whether anything was cleared.
+   */
+  markSeen(agentId: string, settledAt?: number) {
+    if (settledAt !== undefined && this.items.get(agentId)?.settledAt !== settledAt) return false;
     return this.clear(agentId);
   }
   /** The Agent was archived or removed. */

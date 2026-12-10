@@ -3796,6 +3796,8 @@
     };
     ws.onclose = () => {
       if (backend.ws !== ws || backend.manuallyClosed) return;
+      // A call belongs to the socket that answered it: the server hung up, the reconnect cannot resume it.
+      agentCalls.backendGone(backend.id, '连接已断开，通话已结束');
       backend.reconnecting = true;
       updateHeaderStatus();
       const delays = [1000, 2000, 4000, 8000, 15000, 30000],
