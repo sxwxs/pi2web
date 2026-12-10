@@ -7,6 +7,7 @@ import type {VoiceManager} from '../voice.js';
 import type {FollowUpAdvisor} from '../follow-up-advisor.js';
 import type {OrchestratorHub} from '../orchestrator/hub.js';
 import type {ScheduleManager} from '../schedules.js';
+import type {UnseenResults} from '../unseen-results.js';
 
 export type AgentSocketContext = {
   agents: AgentManager;
@@ -18,6 +19,7 @@ export type AgentSocketContext = {
   /** Adds what a person typed to the shared composer history. Never throws. */
   recordPrompt?: (text: string) => void;
   followUp?: FollowUpAdvisor;
+  unseen?: UnseenResults;
   /** Every open socket, so the server can count and close them. */
   clients: Set<WebSocket>;
 };
@@ -146,6 +148,9 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
   const unsubscribeFollowUp = ctx.followUp?.subscribe((agentId, advice) => {
     if (subscriptions.has('*')) send({type: 'follow_up_advice', agentId, advice});
   });
+  const unsubscribeUnseen = ctx.unseen?.subscribe((agentId, result) => {
+    if (subscriptions.has('*')) send({type: 'result_unseen', agentId, result});
+  });
   const unsubscribeWatches = ctx.orchestratorHub?.subscribe((agentId, watches) => {
     if (subscriptions.has('*')) send({type: 'orchestrator_watches', agentId, watches});
   });
@@ -161,6 +166,7 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
     unsubscribeVoice?.();
     unsubscribeNamer?.();
     unsubscribeFollowUp?.();
+    unsubscribeUnseen?.();
     unsubscribeWatches?.();
     unsubscribeSchedules?.();
     for (const unsubscribe of subscriptions.values()) unsubscribe();
@@ -183,6 +189,11 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           ctx.drafts.ack(String(m.id ?? ''));
           return;
         }
+        // The client showed the Agent's session: its latest result is no longer new on any device.
+        if (m.type === 'mark_seen') {
+          ctx.unseen?.markSeen(String(m.agentId ?? ''));
+          return;
+        }
         if (m.type === 'subscribe_all') {
           subscriptions.get('*')?.();
           // State first: events that follow are then always newer than what the client holds.
@@ -197,6 +208,8 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           const known = new Set(agents.map(agent => agent.agentId));
           for (const [agentId, advice] of ctx.followUp?.all() ?? [])
             if (known.has(agentId)) send({type: 'follow_up_advice', agentId, advice});
+          for (const [agentId, result] of ctx.unseen?.all() ?? [])
+            if (known.has(agentId)) send({type: 'result_unseen', agentId, result});
           for (const [agentId, watches] of ctx.orchestratorHub?.all() ?? [])
             if (known.has(agentId)) send({type: 'orchestrator_watches', agentId, watches});
           subscriptions.set(

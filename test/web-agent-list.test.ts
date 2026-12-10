@@ -130,6 +130,7 @@ function setup() {
     agentVisibleCount: 10,
     contexts: new Map(),
     advice: new Map(),
+    unseen: new Map(),
     activities: new Map(),
     selectedKind: 'agent',
     agent: null,
@@ -156,7 +157,8 @@ function setup() {
     enableLongPressMenu: vi.fn(),
     showItemContextMenu: vi.fn(),
     selectAgent,
-    selectTerminal: vi.fn()
+    selectTerminal: vi.fn(),
+    renderUnseenPanel: vi.fn()
   });
   const list = elements.agents,
     card = (id: string) => list.children.find(el => el.dataset.itemId === id)!,
@@ -180,8 +182,11 @@ describe('Agent list cards', () => {
     h.state.agents[0].sessionName = 'Renamed';
     h.state.contexts.set('a', {percent: 95});
     h.state.advice.set('a', {state: 'ready', outcome: 'needs_reply'});
+    h.state.unseen.set('a', {settledAt: 1, outcome: 'completed', preview: 'done'});
     h.bindings.set('a', {slot: 2, color: '#FF0000'});
     h.api.renderAgentList();
+    expect(a.querySelector('.unseen-mark')!.hidden).toBe(false);
+    expect(a.classList.contains('unseen')).toBe(true);
     h.state.activities.set('a', {
       run: {startedAt: 1},
       phase: {kind: 'generating', since: 10_000},
@@ -206,7 +211,7 @@ describe('Agent list cards', () => {
 
     expect(changes()).toEqual({created: 0, moves: 0});
     expect(a.querySelectorAll('*')).toEqual(elements);
-    expect(a.className.split(' ')).toEqual(['agent', 'streaming']);
+    expect(a.className.split(' ')).toEqual(['agent', 'streaming', 'unseen']);
     expect(a.querySelector('b')!.textContent).toBe('Renamed');
     expect(a.querySelector('.state-badge')!.textContent).toBe('streaming');
     expect(a.querySelector('.agent-context')!.className).toBe('agent-context usage-danger');

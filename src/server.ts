@@ -18,6 +18,7 @@ import {AGENT_TEMPLATES_DIR, ORCHESTRATOR_DIR, SCHEDULES_DIR, defaultDataDir} fr
 import {AgentTemplateStore} from './agent-templates.js';
 import {PromptTemplateStore} from './prompt-templates.js';
 import {FollowUpAdvisor, type FollowUpSettings} from './follow-up-advisor.js';
+import {UnseenResults} from './unseen-results.js';
 import {OrchestratorHub} from './orchestrator/hub.js';
 import {OrchestratorService} from './orchestrator/service.js';
 import type {OrchestratorToolBridge} from './orchestrator/pi-extension.js';
@@ -79,6 +80,7 @@ export class RemotePiServer {
   templates: AgentTemplateStore;
   promptTemplates: PromptTemplateStore;
   readonly followUp: FollowUpAdvisor;
+  readonly unseen = new UnseenResults();
   orchestratorHub!: OrchestratorHub;
   orchestratorService!: OrchestratorService;
   schedules!: ScheduleManager;
@@ -193,6 +195,7 @@ export class RemotePiServer {
             sessionNamer: this.sessionNamer,
             recordPrompt: text => this.recordPrompt(text),
             followUp: this.followUp,
+            unseen: this.unseen,
             clients: this.clients
           },
           ws
@@ -238,6 +241,10 @@ export class RemotePiServer {
         console.error(`Ignoring invalid stored follow-up settings: ${(error as Error).message}`);
       }
     await this.loadMetadata();
+    this.unseen.init(
+      this.metadata.connection,
+      this.agents.list().map(agent => agent.agentId)
+    );
     this.orchestratorHub.start();
     this.schedules.start();
     this.unsubscribeMetadata = this.agents.subscribeAll((agentId, event) => {
@@ -263,6 +270,7 @@ export class RemotePiServer {
           cwd: record.cwd
         });
         this.followUp.handleAgentEvent(agentId, event.event);
+        this.unseen.handleAgentEvent(agentId, event.event);
       }
       if (
         ['message_end', 'agent_end', 'agent_settled', 'session_info_changed'].includes(
@@ -321,6 +329,7 @@ export class RemotePiServer {
     this.voiceCorrection.close();
     this.sessionNamer?.close();
     this.followUp.close();
+    this.unseen.close();
     await this.mailNotifier?.close();
     await Promise.allSettled([...this.sessionIndexJobs.values(), ...this.agentIndexJobs.values()]);
     this.metadata.flush();
@@ -682,7 +691,10 @@ export class RemotePiServer {
         metadata: this.metadata,
         workspaces: this.workspaces,
         orchestratorDir: this.orchestratorDir,
-        onAgentRemoved: (agentId: string) => this.orchestratorHub.handleAgentRemoved(agentId),
+        onAgentRemoved: (agentId: string) => {
+          this.orchestratorHub.handleAgentRemoved(agentId);
+          this.unseen.forget(agentId);
+        },
         voice: this.voice,
         sottoStt: this.sottoStt,
         sessionNamer: this.sessionNamer,

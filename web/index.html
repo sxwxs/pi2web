@@ -33,6 +33,7 @@
     <section id="agentsSection">
       <div class="section-title"><h2>Agents &amp; Terminals</h2><span class="agent-create-actions"><button id="newOrchestrator" title="新建顶层总控 Agent" aria-label="新建顶层总控 Agent">＋总控</button><button id="newAgent" title="新建 Agent" aria-label="新建 Agent">＋A</button><button id="newTerminal" title="新建 Terminal" aria-label="新建 Terminal">&gt;_</button></span></div>
       <div class="session-filter"><input id="sessionFilter" type="search" placeholder="筛选 Session（标题或路径，按 f）" aria-label="筛选 Session" autocomplete="off"><button id="clearSessionFilter" type="button" title="清空筛选" aria-label="清空筛选" hidden>×</button></div>
+      <details id="unseenResults" class="unseen-panel" open hidden><summary><b>待查看</b><span id="unseenCount" class="unseen-count">0</span><button id="markAllSeen" type="button" title="把列出的结果全部标为已查看">全部已读</button></summary><div id="unseenItems"></div></details>
       <div id="agents"></div>
       <div id="agentListControls" class="list-controls"><label>每次加载 <select id="agentPageSize" aria-label="每次加载的 Session 数量"><option value="10" selected>10</option><option value="25">25</option><option value="50">50</option></select> 条</label><span id="agentListCount" class="muted"></span><button id="loadMoreAgents" type="button">加载更多</button></div>
     </section>

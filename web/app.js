@@ -80,6 +80,8 @@
     advice: new Map(),
     // Active completion watches owned by each orchestrator Agent; see renderWatchBar.
     watches: new Map(),
+    // Results of finished runs nobody has looked at yet (server-kept, shared by all devices).
+    unseen: new Map(),
     // Unseen scheduled-task timeout alerts for the header badge.
     scheduleAlerts: [],
     followUpBackendId: null,
@@ -189,6 +191,7 @@
     document.body.dataset.mobileView = view;
     $('workspaceHeading').textContent = view === 'home' ? 'Workspace' : state.workspace?.label || 'Workspace';
     $('mobileAgentActions').closest('.toolbar')?.classList.remove('actions-open');
+    if (view === 'agent') markViewedSeen();
     if (!isMobile()) return;
     const historyState = {...(history.state || {}), rpView: view};
     if (replace) history.replaceState(historyState, '');
@@ -376,6 +379,8 @@
       if (splitResourceKey(agentId).backendId === backend.id) state.advice.delete(agentId);
     for (const agentId of [...state.watches.keys()])
       if (splitResourceKey(agentId).backendId === backend.id) state.watches.delete(agentId);
+    for (const agentId of [...state.unseen.keys()])
+      if (splitResourceKey(agentId).backendId === backend.id) state.unseen.delete(agentId);
     state.scheduleAlerts = state.scheduleAlerts.filter(alert => alert.backendId !== backend.id);
     renderScheduleBadge();
     clearWorkspaceSelection(backend.id);
@@ -1519,7 +1524,7 @@
   let listCards = new Map();
   const listKey = (kind, id) => `${kind}:${id}`;
   const AGENT_CARD =
-    '<div class="agent-top"><span class="orchestrator-tag" hidden>总控</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
+    '<div class="agent-top"><span class="orchestrator-tag" hidden>总控</span><span class="unseen-mark" hidden title="有新结果未查看">●</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
   const TERMINAL_CARD =
     '<div class="agent-top"><span class="terminal-kind">&gt;_</span><b></b><span class="state-badge"></span><span class="backend-tag" hidden></span></div><small></small>';
   function createListCard(kind, id) {
@@ -1542,6 +1547,7 @@
       subtitle: part('small'),
       backend: part('.backend-tag'),
       advice: part('.advice-mark'),
+      unseen: part('.unseen-mark'),
       key: part('.key-binding'),
       template: part('.template-tag'),
       activityLine: part('.agent-activity'),
@@ -1582,6 +1588,9 @@
     const isOrchestrator = item.profile === 'orchestrator';
     card.el.classList.toggle('orchestrator', isOrchestrator);
     if (card.orchestrator) setProp(card.orchestrator, 'hidden', !isOrchestrator);
+    const unseen = state.unseen.has(item.agentId);
+    card.el.classList.toggle('unseen', unseen);
+    setProp(card.unseen, 'hidden', !unseen);
     const advice = state.advice.get(item.agentId);
     setProp(card.advice, 'hidden', !advice);
     if (advice) {
@@ -1628,6 +1637,7 @@
   function renderListItem(kind, id) {
     const card = listCards.get(listKey(kind, id));
     if (card) updateListCard(card, card.item);
+    if (kind === 'agent' && state.unseen.has(id)) renderUnseenPanel();
   }
   const recentTime = (value, fallback) => {
     const time = Date.parse(value || fallback || '');
@@ -1708,6 +1718,7 @@
       : `已显示 ${items.length} / ${allItems.length}`;
     $('loadMoreAgents').hidden = items.length >= allItems.length;
     $('loadMoreAgents').disabled = items.length >= allItems.length;
+    renderUnseenPanel();
   }
   async function loadAgentContexts(agents = state.agents) {
     await Promise.allSettled(
@@ -2125,6 +2136,7 @@
     renderQueueBar();
     renderAdviceBar();
     renderWatchBar();
+    markViewedSeen();
     try {
       loadTimeline(agent);
       await loadSessionIdentity();
@@ -2897,6 +2909,84 @@
     renderListItem('agent', agentId);
     if (state.agent?.agentId === agentId) renderAdviceBar();
   }
+  // ---- Unseen results: a finished run whose session no device has shown since.
+  /** The Agent's transcript is on screen: selected, the page visible, and on a phone its view open. */
+  function agentInView(agentId) {
+    return (
+      state.selectedKind === 'agent' &&
+      state.agent?.agentId === agentId &&
+      document.visibilityState === 'visible' &&
+      (!isMobile() || state.mobileView === 'agent')
+    );
+  }
+  function setUnseen(agentId, result) {
+    if (result) state.unseen.set(agentId, result);
+    else if (!state.unseen.delete(agentId)) return;
+    renderListItem('agent', agentId);
+    renderUnseenPanel();
+    if (result) markViewedSeen();
+  }
+  function markSeen(agentId) {
+    if (!state.unseen.has(agentId)) return;
+    const {backendId, remoteId} = splitResourceKey(agentId),
+      backend = backendOf(backendId);
+    if (backend?.ws?.readyState !== WebSocket.OPEN) return;
+    backend.ws.send(JSON.stringify({type: 'mark_seen', agentId: remoteId}));
+    setUnseen(agentId, null);
+  }
+  function markViewedSeen() {
+    const agentId = state.agent?.agentId;
+    if (agentId && state.unseen.has(agentId) && agentInView(agentId)) markSeen(agentId);
+  }
+  const unseenTime = time => {
+    const date = new Date(time),
+      clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    return date.toDateString() === new Date().toDateString()
+      ? clock
+      : `${date.getMonth() + 1}/${date.getDate()} ${clock}`;
+  };
+  /** The 待查看 list above the sessions: every unseen result of a listed Agent, newest first. */
+  function renderUnseenPanel() {
+    const panel = $('unseenResults');
+    if (!panel) return;
+    const items = state.agents
+      .filter(agent => state.unseen.has(agent.agentId))
+      .filter(agent => !state.backendFilter || agent.backendId === state.backendFilter)
+      .map(agent => ({agent, result: state.unseen.get(agent.agentId)}))
+      .sort((a, b) => b.result.settledAt - a.result.settledAt);
+    panel.hidden = !items.length;
+    $('unseenCount').textContent = String(items.length);
+    $('unseenItems').replaceChildren(
+      ...items.map(({agent, result}) => {
+        const row = el(
+          'div',
+          {
+            className: `unseen-item unseen-${result.outcome}`,
+            title: '打开 Session 查看结果',
+            onclick: () => selectAgent(agent).catch(error => toast(error.message))
+          },
+          el(
+            'div',
+            {className: 'unseen-head'},
+            el('span', {textContent: result.outcome === 'error' ? '⚠️' : '✅'}),
+            el('b', {textContent: agentLabel(agent)}),
+            el('small', {textContent: unseenTime(result.settledAt)})
+          ),
+          el('div', {className: 'unseen-preview', textContent: result.preview})
+        );
+        const actions = unseenActions(agent);
+        if (actions.length) row.querySelector('.unseen-head').append(...actions);
+        return row;
+      })
+    );
+  }
+  /** Extra buttons of an unseen row (the call feature adds one). */
+  let unseenActions = () => [];
+  function markAllSeen() {
+    for (const agentId of [...state.unseen.keys()])
+      if (!state.backendFilter || splitResourceKey(agentId).backendId === state.backendFilter)
+        markSeen(agentId);
+  }
   async function dismissAdvice(agentId) {
     setAgentAdvice(agentId, null);
     try {
@@ -3481,6 +3571,10 @@
       setAgentAdvice(message.agentId, message.advice || null);
       return;
     }
+    if (message.type === 'result_unseen') {
+      setUnseen(message.agentId, message.result || null);
+      return;
+    }
     if (message.type === 'orchestrator_watches') {
       setAgentWatches(message.agentId, message.watches || []);
       return;
@@ -3490,9 +3584,10 @@
       return;
     }
     if (message.type === 'agent_state') {
-      // subscribe_all resends every current advice and watch list right after the states.
+      // subscribe_all resends every current advice, watch list and unseen result right after the states.
       setAgentAdvice(message.agentId, null);
       setAgentWatches(message.agentId, []);
+      setUnseen(message.agentId, null);
       sessionKeyboard.updateAgent({...message.state, agentId: message.agentId});
       setAgentStatus(message.agentId, message.state.status);
       setAgentQueue(message.agentId, message.state.activity?.queue);
@@ -5690,6 +5785,12 @@
     localStorage.rpAgentPageSize = String(state.agentPageSize);
     renderAgentList();
   };
+  $('markAllSeen').onclick = event => {
+    // The button sits in the panel's summary: do not also fold the panel.
+    event.preventDefault();
+    event.stopPropagation();
+    markAllSeen();
+  };
   $('loadMoreAgents').onclick = () => {
     state.agentVisibleCount += state.agentPageSize;
     renderAgentList();
@@ -6104,6 +6205,8 @@
     stopVoiceAudio();
   });
   window.addEventListener('focus', updateNotificationButton);
+  // A result that finished while the page was in the background is seen once the page is shown again.
+  document.addEventListener('visibilitychange', markViewedSeen);
   // Another device of the same backend may have sent something since. Not while ↑/↓ browses the list:
   // a shifted list would make the recalled entry look edited and lose the saved draft.
   window.addEventListener('focus', () => {
@@ -6116,6 +6219,7 @@
     if (kind !== 'agent') return false;
     if (item.status === 'waiting_for_user' || state.activities.get(item.agentId)?.dialogs?.length)
       return true;
+    if (state.unseen.has(item.agentId)) return true;
     const advice = state.advice.get(item.agentId);
     return advice?.state === 'ready' && ['needs_user', 'continue'].includes(advice.outcome);
   }
