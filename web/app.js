@@ -2934,7 +2934,9 @@
     const {backendId, remoteId} = splitResourceKey(agentId),
       backend = backendOf(backendId);
     if (backend?.ws?.readyState !== WebSocket.OPEN) return;
-    backend.ws.send(JSON.stringify({type: 'mark_seen', agentId: remoteId}));
+    // Which result was seen: one that finishes while this is under way must stay new.
+    const {settledAt} = state.unseen.get(agentId);
+    backend.ws.send(JSON.stringify({type: 'mark_seen', agentId: remoteId, settledAt}));
     setUnseen(agentId, null);
   }
   function markViewedSeen() {

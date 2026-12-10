@@ -205,7 +205,7 @@ Agent 一轮运行正常结束或出错后，如果还没有任何设备打开�
 
 - 在任意设备上打开这个 Session（选中且页面可见，手机上要进入对话视图）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive 也会清除。「全部已读」清空当前列出的项。
 - 保存在 Backend 的 SQLite（`unseen_results`），服务重启后、手机和电脑之间都一致。定时任务的运行不计入。
-- WebSocket：`result_unseen`（随 `agent_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`。
+- WebSocket：`result_unseen`（随 `agent_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`，带上所显示结果的 `settledAt`，只清除这一条：消息在路上耽搁时（例如手机短暂断网）新完成的结果不会被一起清掉。
 
 ## Agent 来电（语音汇报，实验性）
 

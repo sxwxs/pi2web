@@ -82,49 +82,78 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
+/** A server with one Agent whose runs the test finishes, and clients subscribed to it. */
+async function serverWithAgent() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pi-unseen-'));
+  const workspaceDir = path.join(dir, 'workspace');
+  await mkdir(workspaceDir);
+  const workspaces = new WorkspaceStore(),
+    workspace = workspaces.add('test', workspaceDir);
+  let backend!: ControlledBackend;
+  const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
+  const {token} = await server.auth.init(),
+    address = await server.start();
+  const agent = await agents.create(workspace.id);
+  const sockets: WebSocket[] = [];
+  cleanup.push(async () => {
+    for (const socket of sockets) socket.terminate();
+    await server.stop();
+    await rm(dir, {recursive: true, force: true});
+  });
+  const connect = async () => {
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/ws`, [`access-token.${token}`]);
+    sockets.push(socket);
+    const frames: any[] = [];
+    socket.on('message', raw => frames.push(JSON.parse(raw.toString())));
+    await new Promise(resolve => socket.once('open', resolve));
+    socket.send(JSON.stringify({type: 'subscribe_all'}));
+    await waitFor(() => frames.some(f => f.type === 'subscribed_all'));
+    return {socket, frames};
+  };
+  const finishRun = (text: string) => {
+    backend.publish({type: 'agent_start'});
+    backend.publish(reply(text));
+    backend.publish({type: 'agent_settled'});
+  };
+  return {server, agent, connect, finishRun};
+}
+
 describe('unseen results over the WebSocket', () => {
   it('are sent to every client and cleared by mark_seen from any of them', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'pi-unseen-'));
-    const workspaceDir = path.join(dir, 'workspace');
-    await mkdir(workspaceDir);
-    const workspaces = new WorkspaceStore(),
-      workspace = workspaces.add('test', workspaceDir);
-    let backend!: ControlledBackend;
-    const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
-    const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
-    const {token} = await server.auth.init(),
-      address = await server.start();
-    const agent = await agents.create(workspace.id);
-    const connect = async () => {
-      const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/ws`, [`access-token.${token}`]);
-      const frames: any[] = [];
-      socket.on('message', raw => frames.push(JSON.parse(raw.toString())));
-      await new Promise(resolve => socket.once('open', resolve));
-      socket.send(JSON.stringify({type: 'subscribe_all'}));
-      await waitFor(() => frames.some(f => f.type === 'subscribed_all'));
-      return {socket, frames};
-    };
+    const {server, agent, connect, finishRun} = await serverWithAgent();
     const phone = await connect();
-    cleanup.push(async () => {
-      phone.socket.terminate();
-      await server.stop();
-      await rm(dir, {recursive: true, force: true});
-    });
-    backend.publish({type: 'agent_start'});
-    backend.publish(reply('Done: tests pass.'));
-    backend.publish({type: 'agent_settled'});
+    finishRun('Done: tests pass.');
     await waitFor(() => phone.frames.some(f => f.type === 'result_unseen' && f.result));
     // A client that connects later gets it with the Agent states.
     const computer = await connect();
-    cleanup.push(async () => void computer.socket.terminate());
     const replayed = computer.frames.find(f => f.type === 'result_unseen');
     expect(replayed).toMatchObject({agentId: agent.agentId, result: {preview: 'Done: tests pass.'}});
     expect(computer.frames.indexOf(replayed)).toBeGreaterThan(
       computer.frames.findIndex(f => f.type === 'agent_state')
     );
-    computer.socket.send(JSON.stringify({type: 'mark_seen', agentId: agent.agentId}));
+    computer.socket.send(
+      JSON.stringify({type: 'mark_seen', agentId: agent.agentId, settledAt: replayed.result.settledAt})
+    );
     await waitFor(() => phone.frames.some(f => f.type === 'result_unseen' && f.result === null));
     expect(server.unseen.all()).toEqual([]);
+  });
+
+  it('a late mark_seen clears only the result it names, not one that finished meanwhile', async () => {
+    const {server, agent, connect, finishRun} = await serverWithAgent();
+    const phone = await connect();
+    finishRun('first');
+    await waitFor(() => !!server.unseen.get(agent.agentId));
+    const shown = server.unseen.get(agent.agentId)!.settledAt;
+    // The phone's mark_seen for the first result is held up (say, in a tunnel); meanwhile the Agent
+    // runs again and finishes.
+    await new Promise(resolve => setTimeout(resolve, 5));
+    finishRun('second');
+    await waitFor(() => server.unseen.get(agent.agentId)?.preview === 'second');
+    phone.socket.send(JSON.stringify({type: 'mark_seen', agentId: agent.agentId, settledAt: shown}));
+    phone.socket.send(JSON.stringify({type: 'subscribe_all'})); // Processed after mark_seen.
+    await waitFor(() => phone.frames.filter(f => f.type === 'subscribed_all').length === 2);
+    expect(server.unseen.get(agent.agentId)?.preview).toBe('second');
   });
 });
 

@@ -202,9 +202,13 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           ctx.drafts.ack(String(m.id ?? ''));
           return;
         }
-        // The client showed the Agent's session: its latest result is no longer new on any device.
+        // The client showed the Agent's session: the result it showed (settledAt) is no longer new on any
+        // device. A newer one that finished while this message was under way stays unseen.
         if (m.type === 'mark_seen') {
-          ctx.unseen?.markSeen(String(m.agentId ?? ''));
+          ctx.unseen?.markSeen(
+            String(m.agentId ?? ''),
+            Number.isFinite(m.settledAt) ? Number(m.settledAt) : undefined
+          );
           return;
         }
         if (m.type === 'subscribe_all') {
