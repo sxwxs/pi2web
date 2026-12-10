@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {realpathSync, statSync} from 'node:fs';
+import type {Dirent} from 'node:fs';
 import {lstat, open, realpath, readdir, stat} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 export type Workspace = {id: string; label: string; rootPath: string; createdAt: string};
@@ -16,6 +17,48 @@ const canonicalRoot = (rootPath: string) => {
     return resolved;
   }
 };
+/**
+ * Names and types in any absolute directory of this machine, for the composer's @ path picker, which
+ * may leave every Workspace (another drive, `/`): an authenticated client can already add any
+ * directory as a Workspace or open a Terminal. No sizes or times, because stat fails on some system
+ * files (C:\pagefile.sys is always busy) and would fail the whole listing. A link counts as a
+ * directory when its target is one.
+ */
+export async function listDirectory(dir: string) {
+  if (!path.isAbsolute(dir))
+    throw Object.assign(new Error('Path must be absolute'), {code: 'INVALID_REQUEST'});
+  const resolved = path.resolve(dir);
+  let entries: Dirent[];
+  try {
+    entries = await readdir(resolved, {withFileTypes: true});
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') throw Object.assign(new Error('Path does not exist'), {code: 'PATH_NOT_FOUND'});
+    if (code === 'ENOTDIR') throw new Error('Not a directory');
+    throw error;
+  }
+  const directory = async (entry: Dirent) =>
+    entry.isDirectory() ||
+    (entry.isSymbolicLink() &&
+      (await stat(path.join(resolved, entry.name)).then(
+        s => s.isDirectory(),
+        () => false
+      )));
+  const items = await Promise.all(
+    entries.map(async entry => ({
+      name: entry.name,
+      type: (await directory(entry)) ? 'directory' : 'file'
+    }))
+  );
+  return {
+    path: resolved,
+    entries: items.sort(
+      (a, b) =>
+        Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name)
+    )
+  };
+}
+
 export class WorkspaceStore {
   constructor(private items: Workspace[] = []) {}
   list() {

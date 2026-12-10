@@ -1,7 +1,7 @@
 import type http from 'node:http';
 import type {MetadataStore} from '../metadata-store.js';
 import type {TerminalManager} from '../terminals.js';
-import type {Workspace, WorkspaceStore} from '../workspaces.js';
+import {listDirectory, type Workspace, type WorkspaceStore} from '../workspaces.js';
 import {json, readJsonBody} from './utils.js';
 
 export type WorkspaceRouteContext = {
@@ -36,6 +36,8 @@ export async function handleWorkspaceRoutes(
     ctx.metadata.saveWorkspace(workspace);
     return send(201, {data: workspace});
   }
+  if (req.method === 'GET' && u.pathname === '/api/v1/directory')
+    return send(200, {data: await listDirectory(u.searchParams.get('path') ?? '')});
   if (parts[2] === 'workspaces' && parts[4] === 'tree' && req.method === 'GET')
     return send(200, {
       data: await ctx.workspaces.tree(parts[3], u.searchParams.get('path') ?? '.')

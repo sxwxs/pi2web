@@ -1,6 +1,6 @@
 import {describe, it, expect, afterEach, vi} from 'vitest';
 import WebSocket from 'ws';
-import {mkdtemp} from 'node:fs/promises';
+import {mkdir, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
@@ -117,6 +117,33 @@ describe('HTTP server', () => {
     await server.start();
     expect(server.workspaces.list()).toHaveLength(1);
     expect(server.agents.list().map(x => x.agentId)).toContain(agent.agentId);
+  });
+  it('lists any absolute directory for the @ picker, outside every Workspace', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'remote-pi-')),
+      outside = await mkdtemp(path.join(tmpdir(), 'remote-pi-outside-'));
+    await mkdir(path.join(outside, 'zeta'));
+    await writeFile(path.join(outside, 'alpha.txt'), 'x');
+    server = new RemotePiServer({port: 0, dataDir: dir});
+    const first = await server.auth.init(),
+      address = await server.start(),
+      base = `http://127.0.0.1:${address!.port}`,
+      list = (value: string, token = first.token) =>
+        fetch(`${base}/api/v1/directory?path=${encodeURIComponent(value)}`, {
+          headers: {authorization: `Bearer ${token}`}
+        });
+    const listed = await list(outside + path.sep);
+    expect(listed.status).toBe(200);
+    expect((await listed.json()).data).toEqual({
+      path: outside,
+      entries: [
+        {name: 'zeta', type: 'directory'},
+        {name: 'alpha.txt', type: 'file'}
+      ]
+    });
+    expect((await list(path.join(outside, 'missing'))).status).toBe(404);
+    expect((await list(path.join(outside, 'alpha.txt'))).status).toBe(400);
+    expect((await list('relative/dir')).status).toBe(400);
+    expect((await list(outside, 'wrong-token')).status).toBe(401);
   });
   it('exposes protocol status, stat and agent controls', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'remote-pi-')),

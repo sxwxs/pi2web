@@ -10,6 +10,8 @@ paths:
     post: {operationId: addWorkspace, requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'201': {$ref: '#/components/responses/Success'}}}
   /workspaces/{id}/tree:
     get: {operationId: workspaceTree, parameters: [{$ref: '#/components/parameters/Id'}, {name: path, in: query, schema: {type: string}}], responses: {'200': {$ref: '#/components/responses/Success'}}}
+  /directory:
+    get: {operationId: listDirectory, description: 'Any absolute directory of the backend machine, not limited to a Workspace (the composer @ path picker can go to another drive or /). Data {path, entries:[{name, type: directory|file}]}: path is the resolved native path; directories first, then by name; a link is a directory when its target is one. No sizes or times. 400 for a relative path or a file, 404 when missing.', parameters: [{name: path, in: query, required: true, schema: {type: string}}], responses: {'200': {$ref: '#/components/responses/Success'}}}
   /workspaces/{id}/stat:
     get: {operationId: workspaceStat, parameters: [{$ref: '#/components/parameters/Id'}, {name: path, in: query, schema: {type: string}}], responses: {'200': {$ref: '#/components/responses/Success'}}}
   /workspaces/{id}/file:
