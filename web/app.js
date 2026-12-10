@@ -935,7 +935,8 @@
    */
   function chooseMention(option, close) {
     if (!option) return;
-    const dirText = state.mentionDirText;
+    // To Windows a bare `d:` is the drive's current directory, but the picker listed its root.
+    const dirText = state.mentionDirText.replace(/^[A-Za-z]:$/, '$&\\');
     if (option.current) {
       // The listed directory itself, without its trailing separator unless it is a root (`C:\`, `/`).
       writeMention(dirText.replace(/(?<=[^\\/:])[\\/]$/, '') || '.', true);
@@ -1000,15 +1001,13 @@
     }
     // Still loading, or the directory does not exist: keep what is shown.
     if (!state.mentionOptions) return;
-    // The backend found the directory, so write it the Windows way. Same length: the caret stays put.
+    // The backend found the directory, so write it the Windows way. The caret is put back explicitly:
+    // 'preserve' selects the replaced text when the caret is right after it, as just after typing `/`.
     if (windows && dir?.includes('/')) {
+      const input = $('input');
       state.mentionDirText = dir.replace(/\//g, '\\');
-      $('input').setRangeText(
-        state.mentionDirText,
-        context.queryStart,
-        context.queryStart + dir.length,
-        'preserve'
-      );
+      input.setRangeText(state.mentionDirText, context.queryStart, context.queryStart + dir.length);
+      input.setSelectionRange(context.end, context.end);
     }
     renderMentionItems(name);
   }
