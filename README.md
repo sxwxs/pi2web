@@ -199,6 +199,31 @@ pi2web \
 
 被取消、安全暂停、以错误结束的运行不做判断。建议只保存在服务进程内存中，刷新或重连后由 WebSocket（`follow_up_advice`）补发；Agent 开始新一轮、点忽略或关闭功能时撤回。判断或草拟失败只显示在建议栏，不影响 Agent。
 
+## 待查看的结果
+
+Agent 一轮运行正常结束或出错后，如果还没有任何设备打开过这个 Session，侧栏 Session 列表上方的「待查看」就列出它，附最终回复的开头；会话卡片上有蓝点，`n` / `N` 也会跳到它。点一下打开 Session。
+
+- 在任意设备上打开这个 Session（选中且页面可见，手机上要进入对话视图）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive 也会清除。「全部已读」清空当前列出的项。
+- 保存在 Backend 的 SQLite（`unseen_results`），服务重启后、手机和电脑之间都一致。定时任务的运行不计入。
+- WebSocket：`result_unseen`（随 `agent_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`。
+
+## Agent 来电（语音汇报，实验性）
+
+在「配置 → Agent 来电」开启后，结果进入「待查看」约 3 秒后仍然没人看，Agent 就排队给你“打电话”：页面右上角出现来电面板，并发出浏览器通知（需先在「配置」中启用通知，不响铃）。手机上面板在底部，收起后变成右侧的浮动按钮。也可以随时让任何 Agent 来电：「待查看」里的 📞，或 Session 右键「来电汇报」。
+
+- **排队**：同一 Agent 只排一通。接通前你打开了这个 Session、它开始了新一轮运行或者关闭了来电，排队的电话自动撤销；不会超时。队列只在服务内存中，重启后不恢复（结果仍在「待查看」，可以点 📞 回拨）。拒接只撤掉电话，结果仍算未看。
+- **接听之前不调用模型**。接听后 Backend 新建一个**单独的 Pi 会话**，模型和 Thinking 在设置中选择（模型来自 Pi 的模型列表，未选时用 Pi 默认模型；Thinking 默认 off，开口最快）。它拿到一份简报：会话最初的任务、本轮请求、本轮的工具调用与中间说明、最终回复；需要细节时只能用 `read_reported_session` 翻看原会话，或用 `read`/`grep`/`find`/`ls` 看文件。不加载扩展、技能、提示词模板和 AGENTS.md。**原会话的上下文不受影响**。
+- **对话**：它先用几句话汇报（是否完成、主要改动、验证情况、需要你决定的事），再回答问题。你要让原 Agent 继续做什么时，它把整理好的消息念给你确认，**你明确确认后**才作为 prompt 发给原会话（原会话运行中则排为 follow-up），并记入输入历史。
+- **结束**：你说知道了，它道别后调用 `end_call`（done），结果标为已查看；说以后再看（later），结果留在「待查看」；直接点「挂断」、关闭接听的页面或断网，结果也留在「待查看」。
+- **记录**：通话会话的 JSONL 保存在数据目录的 `calls/` 下，不出现在 Session 列表；结果、摘要和转达过的消息记在 `agent_calls` 表，可通过 `GET /api/v1/agent-calls/history` 查看。
+- 一个 Backend 同时只接通一通电话，由接听的页面独占。设置保存在当前选中 Agent 所属的 Backend（未选中时为主 Backend），对它的所有 Agent 生效。
+
+语音全部由 **Sotto** 完成，并且和语音输入一样只走**提供当前页面的本机 Backend**（「配置 → 语音输入」中启用 Sotto）：麦克风音频和合成的语音都不经过远端 Backend，远端 Backend 的 Agent 来电时只有文字经过远端。本机 Sotto 未启用时以文字通话。
+
+- 识别：Sotto 实时识别。一句话识别完成后停顿约 0.9 秒算你说完。Sotto 只有一路实时识别，所以通话期间不能语音输入，接听时会停止正在进行的语音输入。
+- 合成：Sotto `/v1/audio/speech`（经 `POST /api/v1/speech` 代理），回复按句（长句在逗号处）切分，边生成边播放。音色在设置中选择，只保存在本浏览器。每个音色第一次使用要加载模型（几秒），接听时会预热；之后 Matcha 合成一句 20～70 字约 0.3～0.6 秒。
+- 半双工：它说话时麦克风只发送静音，不需要回声消除，外放也可以；想插话请点「打断」。也可以静音麦克风、直接打字。
+
 ## 本地开发
 
 项目 Review 中发现的问题和修复状态见 [`PROJECT_REVIEW_ISSUES.md`](https://github.com/sxwxs/pi2web/blob/main/PROJECT_REVIEW_ISSUES.md)。
@@ -229,6 +254,8 @@ python scripts/migrate_data_dir.py             # 复制 ~/.pi/remote-pi -> ~/.pi
 - `agents`：Agent 与 Workspace/Session 的映射、cwd、状态、创建/最后活动时间以及 Archive 状态。
 - `sessions`：用于 Session 列表、排序和分页的轻量索引，包括名称、文件路径、消息数量、文件 mtime/size 和最后活动时间。
 - `prompt_history`：各客户端发出的输入（最近 500 条），供输入框 `↑`/`↓` 和历史面板使用。
+- `unseen_results`：结束后还没人看过的结果（「待查看」），每个 Agent 最多一条。
+- `agent_calls`：Agent 来电的记录（结果、摘要、转达过的消息）；通话会话本身的 JSONL 在数据目录的 `calls/` 下。
 - `agents.template`：Agent 的 System Prompt 模板快照（JSON）。仅在第一条会话消息前可修改，保存成功后才生效；对话开始后固定，卸载或重启不会改变。
 - `agent-templates/*.md`：可分享的 Agent 模板文件，见下文「System Prompt 与 Agent 模板」。
 - `auth.json`：配对码的 SHA-256 hash、创建和轮换时间；认证数据仍单独保存，不保存配对码明文，文件权限为 `0600`。
@@ -272,7 +299,8 @@ Web 端能力：
 - 模型和 Thinking level 切换。
 - 输入 `@` 浏览并引用 Workspace 文件或目录。
 - WebSocket sequence 去重、断线指数退避、增量 replay/snapshot 恢复。
-- 浏览器允许通知时，对所有已知 Agent 提供完成通知。
+- 浏览器允许通知时，对所有已知 Agent 提供完成通知；同一 Agent 的新通知（包括它的来电）替换旧的。
+- 「待查看」列出结束后还没人看过的结果；开启「Agent 来电」后由单独的会话打电话向你汇报，见上文。
 
 Terminal 是以 Remote Pi 进程用户身份运行的完整宿主机 Shell。Workspace 路径只决定初始 cwd，并不是安全沙箱；Shell 可以访问 Workspace 之外的文件及继承到的环境变量。获得配对码的人实际上也获得了该用户的 Shell 权限，请勿将服务直接暴露到不可信网络。每个服务进程最多同时运行 8 个 Terminal，每个 Terminal 只保留最近 512 KiB 输出用于浏览器重连。
 

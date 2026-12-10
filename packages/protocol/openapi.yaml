@@ -70,6 +70,17 @@ paths:
     put: {operationId: setFollowUpAdvisor, description: 'Partial settings; persisted in the backend database. baseUrl must serve POST /v1/decisions (OpenAI Decisions API) and POST /v1/chat/completions. Advice is pushed as follow_up_advice WebSocket messages and never sent to the Agent.', requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'200': {$ref: '#/components/responses/Success'}}}
   /agents/{id}/follow-up-advice:
     delete: {operationId: dismissFollowUpAdvice, description: 'Withdraw the current advice of the Agent; clients receive follow_up_advice with advice null.', parameters: [{$ref: '#/components/parameters/Id'}], responses: {'200': {$ref: '#/components/responses/Success'}}}
+  /agent-calls:
+    get: {operationId: getAgentCalls, description: 'Agent calls (来电): a separate Pi session reports a finished Agent to the user in the Web UI. Data {settings: {enabled, model: {provider, modelId} | null, thinkingLevel}, calls}. enabled queues a call when a result becomes unseen; calls can always be started over the WebSocket (call_request). model null uses Pi''s default model; thinkingLevel defaults to off.', responses: {'200': {$ref: '#/components/responses/Success'}}}
+    put: {operationId: setAgentCalls, description: 'Partial settings, persisted in the backend database. Switching calls off withdraws queued automatic calls.', requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'200': {$ref: '#/components/responses/Success'}}}
+  /agent-calls/models:
+    get: {operationId: agentCallModels, description: 'Pi''s model list for choosing the call model: {model, models: [{provider, id, name, reasoning}], thinkingLevels}.', responses: {'200': {$ref: '#/components/responses/Success'}}}
+  /agent-calls/history:
+    get: {operationId: agentCallHistory, description: 'Answered calls, newest first: [{id, agentId, sessionName?, sessionFile?, model?, startedAt, endedAt, outcome: done|later|hangup|failed, summary?, sent: [messages passed to the Agent]}]. sessionFile is the call''s own Pi session under <data dir>/calls.', parameters: [{name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 20}}], responses: {'200': {$ref: '#/components/responses/Success'}}}
+  /speech:
+    post: {operationId: speech, description: 'Speak one sentence with this backend''s local Sotto (requires Sotto enabled, see /sotto-stt). Body {text (1-1000 characters), voice?: Sotto voice id such as matcha:0}. Responds with 24 kHz mono signed 16-bit little-endian PCM (audio/pcm), streamed as Sotto produces it.', requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'200': {description: 'PCM audio', content: {audio/pcm: {schema: {type: string, format: binary}}}}}}
+  /speech/voices:
+    get: {operationId: speechVoices, description: 'Installed Sotto TTS voices: [{id, label}].', responses: {'200': {$ref: '#/components/responses/Success'}}}
   /draft:
     post: {operationId: draftText, description: 'Insert text into the currently displayed Web UI input box on this backend, without sending it to an Agent. Body {text, mode?: append|replace, source?}; explicit agent/slot targets are rejected. Pending text is kept in memory until a page acknowledges it.', requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'200': {$ref: '#/components/responses/Success'}}}
 components:

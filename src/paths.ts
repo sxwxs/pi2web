@@ -13,3 +13,5 @@ export const AGENT_TEMPLATES_DIR = 'agent-templates';
 export const ORCHESTRATOR_DIR = 'orchestrator';
 /** Per-task run history and working directories for scheduled Agents. */
 export const SCHEDULES_DIR = 'schedules';
+/** Session files of the separate sessions that report finished Agents by phone ("来电汇报"). */
+export const CALLS_DIR = 'calls';

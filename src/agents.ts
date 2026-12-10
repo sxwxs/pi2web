@@ -824,6 +824,10 @@ export class AgentManager {
     if (!page) throw Object.assign(new Error('Timeline item not found'), {code: 'TIMELINE_ITEM_NOT_FOUND'});
     return {sessionId: source.sessionId, ...page};
   }
+  /** The current branch, root to leaf, for server-side readers such as call briefings. */
+  async branchEntries(id: string) {
+    return (await this.ensureLoaded(id)).timeline().entries();
+  }
   /** Only bounded user/assistant text from the current branch, never the full session tree. */
   async voiceCorrectionContext(id: string) {
     const source = (await this.ensureLoaded(id)).timeline();

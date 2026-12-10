@@ -86,6 +86,8 @@
     scheduleAlerts: [],
     followUpBackendId: null,
     followUpRequest: 0,
+    callBackendId: null,
+    callSettingsRequest: 0,
     // The template / history picker next to the composer.
     library: {
       tab: localStorage.rpLibraryTab === 'history' ? 'history' : 'templates',
@@ -381,6 +383,7 @@
       if (splitResourceKey(agentId).backendId === backend.id) state.watches.delete(agentId);
     for (const agentId of [...state.unseen.keys()])
       if (splitResourceKey(agentId).backendId === backend.id) state.unseen.delete(agentId);
+    agentCalls.backendGone(backend.id);
     state.scheduleAlerts = state.scheduleAlerts.filter(alert => alert.backendId !== backend.id);
     renderScheduleBadge();
     clearWorkspaceSelection(backend.id);
@@ -3387,6 +3390,7 @@
   }
   async function toggleVoiceInput() {
     if (state.voiceStream) return stopSottoStream(state.voiceStream);
+    if (agentCalls.micBusy()) return toast('通话中，麦克风由来电使用');
     if (state.mediaRecorder) {
       if (state.mediaRecorder.state === 'recording') {
         $('voiceInput').disabled = true;
@@ -3552,6 +3556,7 @@
     }
   }
   function handleAgentEvent(message) {
+    if (agentCalls.handleMessage(message)) return;
     if (message.type === 'draft_event') {
       handleDraftEvent(message);
       return;
@@ -3860,7 +3865,7 @@
       new Notification('Agent 完成', {
         body: `${agentLabel(agent)} 已转为空闲\n本地时间：${new Date(occurredAt * 1000).toLocaleString()}\nUnix 时间戳：${occurredAt}`,
         timestamp: occurredAt * 1000,
-        tag: `remote-pi-${agent.agentId}-${occurredAt}`
+        tag: `remote-pi-${agent.agentId}`
       });
     } catch (error) {
       console.error('Unable to show notification', error);
@@ -4102,6 +4107,111 @@
       $('saveFollowUp').disabled = !backendOf(backendId);
     }
   }
+  /** Call settings belong to a backend, like the follow-up settings; the voice to this browser. */
+  async function loadCallSettings() {
+    const backend = followUpConfigBackend(),
+      request = ++state.callSettingsRequest;
+    state.callBackendId = null;
+    $('saveCalls').disabled = true;
+    if (!backend) {
+      $('callsStatus').textContent = '连接 Backend 后可以配置来电。';
+      return;
+    }
+    $('callsStatus').textContent = `正在读取「${backend.name}」的来电设置和 Pi 模型列表…`;
+    void loadCallVoices();
+    try {
+      const [data, capabilities] = await Promise.all([
+        requestBackend(backend.id, '/api/v1/agent-calls'),
+        requestBackend(backend.id, '/api/v1/agent-calls/models').catch(error => ({error}))
+      ]);
+      if (request !== state.callSettingsRequest || !$('configDialog').open) return;
+      const settings = data.settings,
+        models = capabilities.models || [],
+        key = model =>
+          `${encodeURIComponent(model.provider)}/${encodeURIComponent(model.id ?? model.modelId)}`,
+        saved = settings.model ? key(settings.model) : '';
+      const options = [
+        el('option', {
+          value: '',
+          textContent: capabilities.model
+            ? `Pi 默认模型（${capabilities.model.name || capabilities.model.id}）`
+            : 'Pi 默认模型'
+        }),
+        ...models.map(model =>
+          el('option', {value: key(model), textContent: `${model.name || model.id} · ${model.provider}`})
+        )
+      ];
+      if (saved && !models.some(model => key(model) === saved))
+        options.push(
+          el('option', {
+            value: saved,
+            textContent: `${settings.model.provider}/${settings.model.modelId}（当前不可用）`
+          })
+        );
+      $('callsModel').replaceChildren(...options);
+      $('callsModel').value = saved;
+      $('callsEnabled').checked = !!settings.enabled;
+      $('callsThinking').value = settings.thinkingLevel || 'off';
+      state.callBackendId = backend.id;
+      $('saveCalls').disabled = false;
+      $('callsStatus').textContent = `设置保存在 Backend「${backend.name}」，对它的所有 Agent 生效${
+        capabilities.error ? `；读取模型列表失败：${capabilities.error.message}` : ''
+      }。`;
+    } catch (error) {
+      if (request === state.callSettingsRequest)
+        $('callsStatus').textContent = `读取失败：${error.message}（Backend 可能版本过旧）`;
+    }
+  }
+  async function loadCallVoices() {
+    const select = $('callsVoice'),
+      backend = localBackend(),
+      chosen = localStorage.rpCallVoice || '';
+    const keep = [el('option', {value: '', textContent: 'Sotto 默认'})];
+    if (!backend?.statusInfo?.sottoStt?.enabled) {
+      select.replaceChildren(
+        ...keep,
+        el('option', {value: '', textContent: '（本机 Sotto 未启用）', disabled: true})
+      );
+      return;
+    }
+    try {
+      const voices = await requestBackend(backend.id, '/api/v1/speech/voices');
+      select.replaceChildren(
+        ...keep,
+        ...voices.map(voice => el('option', {value: voice.id, textContent: voice.label}))
+      );
+      if (chosen && !voices.some(voice => voice.id === chosen))
+        select.append(el('option', {value: chosen, textContent: `${chosen}（未安装）`}));
+      select.value = chosen;
+    } catch (error) {
+      select.replaceChildren(
+        ...keep,
+        el('option', {value: '', disabled: true, textContent: `读取失败：${error.message}`})
+      );
+    }
+  }
+  async function saveCallSettings() {
+    const backendId = state.callBackendId;
+    if (!backendId) return toast('请先连接 Backend 并读取设置');
+    const [provider, modelId] = $('callsModel').value.split('/').map(decodeURIComponent);
+    $('saveCalls').disabled = true;
+    try {
+      const data = await requestBackend(backendId, '/api/v1/agent-calls', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: $('callsEnabled').checked,
+          model: $('callsModel').value ? {provider, modelId} : null,
+          thinkingLevel: $('callsThinking').value
+        })
+      });
+      localStorage.rpCallVoice = $('callsVoice').value;
+      toast(data.settings.enabled ? 'Agent 来电已开启' : '来电设置已保存（不自动来电）');
+    } catch (error) {
+      toast(`保存来电设置失败：${error.message}`);
+    } finally {
+      $('saveCalls').disabled = !backendOf(backendId);
+    }
+  }
   function updateConfigUi() {
     const connected = connectedBackends().length;
     $('configConnectionStatus').textContent = connected ? `已连接 ${connected} 个 backend` : '当前未配对';
@@ -4119,6 +4229,7 @@
     void loadSottoSettings();
     void loadVoiceCorrectionSettings();
     void loadFollowUpSettings();
+    void loadCallSettings();
   }
 
   async function saveMailSettings() {
@@ -4197,6 +4308,7 @@
       binding = kind === 'agent' && sessionKeyboard.getBinding(item.agentId);
     $('menuForkAgent').hidden = kind !== 'agent';
     $('menuForkLatest').hidden = kind !== 'agent';
+    $('menuCallAgent').hidden = kind !== 'agent';
     const noDirectory = kind === 'agent' && item.profile === 'orchestrator';
     $('menuNewAgentHere').hidden = noDirectory;
     $('menuNewTerminalHere').hidden = noDirectory;
@@ -5703,6 +5815,10 @@
   $('configSave').onclick = saveMailSettings;
   $('saveVoiceInput').onclick = () => void saveVoiceInputSettings();
   $('saveFollowUp').onclick = () => void saveFollowUpSettings();
+  $('saveCalls').onclick = () => void saveCallSettings();
+  $('callsVoice').onchange = () => {
+    localStorage.rpCallVoice = $('callsVoice').value;
+  };
   $('connect').onclick = () => openPair();
   $('keyboardConnect').onclick = async () => {
     try {
@@ -5784,6 +5900,59 @@
     state.agentVisibleCount = state.agentPageSize;
     localStorage.rpAgentPageSize = String(state.agentPageSize);
     renderAgentList();
+  };
+  // ---- Agent 来电 (web/agent-call.js): this page's side of calls, with speech through the local Sotto.
+  const agentCalls = window.RemotePiAgentCalls.createAgentCalls({
+    send(backendId, message) {
+      const backend = backendOf(backendId);
+      if (backend?.ws?.readyState !== WebSocket.OPEN) return false;
+      backend.ws.send(JSON.stringify(message));
+      return true;
+    },
+    // Like dictation: microphone audio and speech never go to a remote Backend.
+    speechBackend: () => {
+      const backend = localBackend();
+      return backend?.statusInfo?.sottoStt?.enabled ? backend : null;
+    },
+    voice: () => localStorage.rpCallVoice || '',
+    agent: agentId => state.agents.find(agent => agent.agentId === agentId),
+    agentKey: resourceKey,
+    splitKey: splitResourceKey,
+    label: agentLabel,
+    openAgent: agentId => {
+      const agent = state.agents.find(item => item.agentId === agentId);
+      if (agent) selectAgent(agent).catch(error => toast(error.message));
+    },
+    stopDictation: () => {
+      if (state.voiceStream) finishSottoStream(state.voiceStream, true, '来电接通，语音输入已停止');
+    },
+    toast,
+    notify(title, body, tag) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      try {
+        // Same tag as the Agent's completion notice: it replaces that one instead of alerting twice.
+        new Notification(title, {body, tag});
+      } catch (error) {
+        console.error('Unable to show notification', error);
+      }
+    }
+  });
+  unseenActions = agent => [
+    el('button', {
+      type: 'button',
+      textContent: '📞',
+      title: '让它来电汇报',
+      onclick: event => {
+        event.stopPropagation();
+        void agentCalls.request(agent.agentId);
+      }
+    })
+  ];
+  $('callPill').onclick = () => agentCalls.expand();
+  $('menuCallAgent').onclick = () => {
+    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
+    $('agentContextMenu').hidden = true;
+    if (agent) void agentCalls.request(agent.agentId);
   };
   $('markAllSeen').onclick = event => {
     // The button sits in the panel's summary: do not also fold the panel.

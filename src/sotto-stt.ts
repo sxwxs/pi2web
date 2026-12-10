@@ -196,6 +196,51 @@ export class SottoSttService {
     }
     return this.getSettings();
   }
+  /** Sotto's installed TTS voices (`model:speaker` ids), for the call voice picker. */
+  async voices() {
+    if (!this.settings.enabled) throw invalid('Sotto is disabled', 'SOTTO_DISABLED');
+    const response = await this.request(this.settings.endpoint, '/api/v1/voices', {method: 'GET'}, 5000);
+    const list = (await response.json().catch(() => null)) as unknown;
+    if (!Array.isArray(list)) throw invalid('Invalid response from Sotto', 'SOTTO_UNAVAILABLE');
+    return list
+      .filter((voice: any) => typeof voice?.id === 'string')
+      .map((voice: any) => ({id: voice.id as string, label: String(voice.label ?? voice.id)}));
+  }
+  /**
+   * Speak one sentence with Sotto: the response body is 24 kHz mono signed 16-bit PCM, streamed as
+   * Sotto produces it. The first request for a voice loads its model and takes a few seconds.
+   */
+  async speech(text: unknown, voice: unknown, signal: AbortSignal) {
+    if (!this.settings.enabled) throw invalid('Sotto is disabled', 'SOTTO_DISABLED');
+    const input = typeof text === 'string' ? text.trim() : '';
+    if (!input || input.length > 1000) throw invalid('text must be 1-1000 characters', 'INVALID_REQUEST');
+    if (
+      voice !== undefined &&
+      voice !== null &&
+      (typeof voice !== 'string' || !/^[\w.-]{1,64}(:\d{1,4})?$/.test(voice))
+    )
+      throw invalid('Invalid voice', 'INVALID_REQUEST');
+    const response = await this.fetcher(`${this.settings.endpoint}/v1/audio/speech`, {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        model: 'sotto',
+        input,
+        ...(voice ? {voice} : {}),
+        response_format: 'pcm',
+        stream_format: 'audio'
+      }),
+      redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(60000)])
+    }).catch(error => {
+      throw invalid(`Cannot reach local Sotto: ${(error as Error).message}`, 'SOTTO_UNAVAILABLE');
+    });
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '');
+      throw invalid(`Sotto speech failed (${response.status}): ${detail.slice(0, 300)}`, 'SOTTO_UNAVAILABLE');
+    }
+    return response.body;
+  }
   async transcribe(audio: Buffer) {
     if (!this.settings.enabled) throw invalid('Sotto transcription is disabled', 'SOTTO_DISABLED');
     if (!audio.length || audio.length % 4 || audio.length > 16000 * 4 * 60)

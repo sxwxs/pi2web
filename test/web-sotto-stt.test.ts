@@ -88,6 +88,7 @@ function harness({
     statusInfo: {sottoStt: {enabled: true}}
   };
   const remoteBackend = {id: 'b', status: 'connected', voiceSttEnabled: false};
+  const agentCalls = {micBusy: vi.fn(() => false)};
   const api = runInNewContext(
     `${voiceStatus}
     ${section('  function updateSottoDraft(', '  async function transcribeVoice(')}
@@ -113,6 +114,7 @@ function harness({
       toast,
       postAgent: prompt,
       selectAgent: vi.fn(async () => {}),
+      agentCalls,
       setTimeout,
       clearTimeout
     }
@@ -124,6 +126,7 @@ function harness({
   };
   return {
     api,
+    agentCalls,
     backend,
     state,
     sent,
@@ -458,6 +461,14 @@ describe('Web Sotto input', () => {
     expect(h.state.voiceStream.phase).toBe('draining');
     expect(h.track.stop).toHaveBeenCalledOnce();
     h.api.cancelVoiceRecording();
+  });
+
+  it('leaves the microphone to a call that holds it', async () => {
+    const h = harness();
+    h.agentCalls.micBusy.mockReturnValue(true);
+    await h.api.toggleVoiceInput();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.toast).toHaveBeenCalledWith('通话中，麦克风由来电使用');
   });
 
   it('keeps a recorded (non-live) take stoppable and visible without a selected Agent', async () => {

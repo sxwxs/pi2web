@@ -85,6 +85,7 @@ function setup() {
     {
       state,
       $,
+      agentCalls: {handleMessage: () => false},
       localStorage: {},
       postAgent,
       addCard,
