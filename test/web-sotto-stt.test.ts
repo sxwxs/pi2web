@@ -471,6 +471,16 @@ describe('Web Sotto input', () => {
     expect(h.toast).toHaveBeenCalledWith('通话中，麦克风由来电使用');
   });
 
+  it('lets a recorded take be stopped while a call holds the microphone', async () => {
+    const h = harness();
+    const recorder = {state: 'recording', stop: vi.fn()};
+    h.state.mediaRecorder = recorder;
+    h.agentCalls.micBusy.mockReturnValue(true);
+    await h.api.toggleVoiceInput();
+    expect(recorder.stop).toHaveBeenCalledOnce();
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
   it('keeps a recorded (non-live) take stoppable and visible without a selected Agent', async () => {
     const h = harness();
     const recorder = {state: 'recording', stop: vi.fn()};

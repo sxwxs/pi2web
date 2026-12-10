@@ -353,18 +353,26 @@ export class AgentCallService {
       }
       call.conversation = conversation;
       call.model = conversation.model;
-      call.state = 'active';
       call.unsubscribe = conversation.subscribe(event => this.onConversationEvent(call, event));
+      // Connected once Pi has accepted the first turn (model and login checked). A turn it refuses is a
+      // failed connection, reported in the reply, which reaches the client before anything is said.
+      await conversation.send(briefing.text);
+      if (!this.calls.includes(call)) return;
+      call.state = 'active';
       this.changed();
       this.emit(call, {type: 'connected', model: call.model});
-      await conversation.send(briefing.text);
     } catch (error) {
+      if (call.conversation === conversation) {
+        call.unsubscribe?.();
+        call.unsubscribe = undefined;
+        call.conversation = undefined;
+      }
       await conversation?.dispose().catch(() => {});
-      if (this.calls.includes(call) && !call.conversation) {
+      if (this.calls.includes(call)) {
         this.emit(call, {type: 'ended', outcome: 'failed', reason: (error as Error).message});
         // An automatic call goes back to the queue so it can be answered again.
         if (call.manual) this.calls = this.calls.filter(item => item !== call);
-        else Object.assign(call, {state: 'queued', owner: undefined, startedAt: undefined});
+        else Object.assign(call, {state: 'queued', owner: undefined, startedAt: undefined, model: undefined});
         this.changed();
       }
       throw error;

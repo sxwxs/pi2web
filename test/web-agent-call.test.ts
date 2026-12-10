@@ -350,6 +350,26 @@ describe('call queue and a text call', () => {
     expect(h.sent.at(-1)).toMatchObject({type: 'call_say', callId: 'call-1', text: '先别汇报，直接说结论'});
   });
 
+  it('starts a new call with an empty text box, not the last call’s unsent draft', async () => {
+    const h = controller();
+    h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});
+    const answered = h.button('接听').onclick!();
+    h.reply(h.sent.find(message => message.type === 'call_answer').requestId);
+    await answered;
+    h.elements.callPanel.all().find(el => el.id === 'callInput')!.value = '给 A 的话';
+    h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: []});
+    h.calls.handleMessage({
+      type: 'call_event',
+      backendId: 'bk',
+      callId: 'call-1',
+      event: {type: 'ended', outcome: 'done'}
+    });
+    await h.flush();
+    expect(h.elements.callPanel.hidden).toBe(true);
+    void h.calls.request('bk:agent-1');
+    expect(h.elements.callPanel.all().find(el => el.id === 'callInput')!.value).toBe('');
+  });
+
   it('holds the microphone against dictation from answer to hang-up, also while connecting', () => {
     const h = controller();
     h.calls.handleMessage({type: 'call_queue', backendId: 'bk', calls: [h.queued]});

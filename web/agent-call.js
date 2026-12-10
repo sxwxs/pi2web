@@ -556,6 +556,8 @@
       current.speaker?.stop();
       closeMic(current);
       void current.context?.close().catch(() => {});
+      // The ended call's text box (and an unsent draft in it) must not carry over to the next call.
+      $('callPanel')?.replaceChildren();
       if (message) host.toast(message);
       render();
     }

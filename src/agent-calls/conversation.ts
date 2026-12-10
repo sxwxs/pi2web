@@ -40,7 +40,10 @@ export type ConversationEvent =
 export interface CallConversation {
   readonly sessionFile?: string;
   readonly model?: string;
-  /** The briefing, then whatever the user says: a new turn, or steering while the Agent is busy. */
+  /**
+   * The briefing, then whatever the user says: a new turn, or steering while the Agent is busy.
+   * Resolves once the turn is accepted; rejects if Pi refuses to start it.
+   */
   send(text: string): Promise<void>;
   /** Stop what the Agent is saying or doing (barge-in). */
   interrupt(): Promise<void>;
@@ -194,14 +197,24 @@ class PiCallConversation implements CallConversation {
     }
     this.running = true;
     const prompt = ++this.prompts;
-    void this.session
-      .prompt(text)
-      .catch(error => {
-        if (!this.disposed) this.emit({type: 'turn_end', error: (error as Error).message});
-      })
-      .finally(() => {
-        if (prompt === this.prompts) this.running = false;
-      });
+    // Resolves once Pi has accepted the turn; a turn it refuses (no model, no login) rejects here.
+    // Later failures end the turn with an error instead.
+    await new Promise<void>((accepted, refused) => {
+      let started = false;
+      const start = () => {
+        started = true;
+        accepted();
+      };
+      this.session
+        .prompt(text, {preflightResult: start})
+        .then(start, error => {
+          if (!started) refused(error);
+          else if (!this.disposed) this.emit({type: 'turn_end', error: (error as Error).message});
+        })
+        .finally(() => {
+          if (prompt === this.prompts) this.running = false;
+        });
+    });
   }
   interrupt() {
     return this.session.abort();

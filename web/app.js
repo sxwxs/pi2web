@@ -3389,8 +3389,8 @@
     }
   }
   async function toggleVoiceInput() {
+    // Stopping a recording is always possible; a call only keeps new ones from starting.
     if (state.voiceStream) return stopSottoStream(state.voiceStream);
-    if (agentCalls.micBusy()) return toast('通话中，麦克风由来电使用');
     if (state.mediaRecorder) {
       if (state.mediaRecorder.state === 'recording') {
         $('voiceInput').disabled = true;
@@ -3398,6 +3398,7 @@
       }
       return;
     }
+    if (agentCalls.micBusy()) return toast('通话中，麦克风由来电使用');
     if ($('voiceInput').disabled) return;
     if (!state.voiceSttEnabled) return toast('服务端未启用语音识别');
     if (!state.agent) return toast('请先选择 Agent');

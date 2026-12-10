@@ -349,6 +349,31 @@ describe('AgentCallService', () => {
     expect(h.calls.views('phone')[0]).toMatchObject({state: 'active', mine: true});
   });
 
+  it('fails to connect, and says why, when Pi refuses the first turn', async () => {
+    const fake = fakeConversations();
+    const h = await serviceHarness({
+      factory: async options => {
+        const conversation = await fake.factory(options);
+        conversation.send = async () => {
+          throw new Error('No API key found for x');
+        };
+        return conversation;
+      }
+    });
+    h.finish();
+    await waitFor(() => h.calls.views().length === 1);
+    const [{id}] = h.calls.views();
+    await expect(h.calls.answer(id, 'phone')).rejects.toThrow('No API key found for x');
+    expect(fake.created[0].disposed).toBe(true);
+    // Nothing announced the call as connected; the failure travels in the reply (and as ended).
+    expect(h.events()).toEqual([{type: 'ended', outcome: 'failed', reason: 'No API key found for x'}]);
+    expect(h.calls.views()[0]).toMatchObject({id, state: 'queued', mine: false});
+    // A call asked for by hand is dropped instead.
+    h.calls.decline(id);
+    await expect(h.calls.request(h.agent.agentId, 'phone')).rejects.toThrow('No API key found for x');
+    expect(h.calls.views()).toEqual([]);
+  });
+
   it('allows one connected call at a time and puts a failed automatic call back in the queue', async () => {
     let attempt = 0;
     const fake = fakeConversations();
@@ -441,6 +466,41 @@ describe('Pi call conversation', () => {
     await waitFor(() => existsSync(path.join(dir, 'calls')) && readdirSync(path.join(dir, 'calls')).length);
     const file = readdirSync(path.join(dir, 'calls'))[0];
     expect(readFileSync(path.join(dir, 'calls', file), 'utf8')).toContain('来电汇报 · 登录页');
+  });
+
+  it('cannot start a call on a provider without login', async () => {
+    const dir = tempDir('pi2web-call-session-');
+    const modelRuntime = await ModelRuntime.create({
+      authPath: path.join(dir, 'auth.json'),
+      modelsPath: null,
+      refreshOnCreate: false
+    });
+    let model: any;
+    for (const candidate of modelRuntime.getModels() as any[])
+      if (
+        !modelRuntime.hasConfiguredAuth(candidate.provider) &&
+        (await modelRuntime.checkAuth(candidate.provider)) === undefined
+      ) {
+        model = candidate;
+        break;
+      }
+    if (!model) return; // Every built-in provider has credentials in this environment.
+    // Pi refuses when the model is set or, at the latest, when the first turn starts: either way the
+    // call fails to connect, with the reason.
+    const connect = async () => {
+      const conversation = await createPiCallConversation({
+        cwd: dir,
+        sessionDir: path.join(dir, 'calls'),
+        sessionName: 'x',
+        model: {provider: model.provider, modelId: model.id},
+        thinkingLevel: 'off',
+        tools: {readSession: vi.fn(), sendToSession: vi.fn(), endCall: vi.fn()},
+        runtime: {modelRuntime, settingsManager: SettingsManager.inMemory({}), agentDir: dir}
+      });
+      cleanups.push(() => conversation.dispose());
+      await conversation.send('简报');
+    };
+    await expect(connect()).rejects.toThrow(/API key|Authentication/);
   });
 
   it('refuses a model Pi does not know', async () => {
