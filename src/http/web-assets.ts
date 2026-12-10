@@ -19,6 +19,7 @@ const webFiles: Record<string, {file: string; type: string}> = {
   '/hid-keyboard.js': {file: 'hid-keyboard.js', type: 'text/javascript; charset=utf-8'},
   '/activity-view.js': {file: 'activity-view.js', type: 'text/javascript; charset=utf-8'},
   '/prompt-library.js': {file: 'prompt-library.js', type: 'text/javascript; charset=utf-8'},
+  '/mention-path.js': {file: 'mention-path.js', type: 'text/javascript; charset=utf-8'},
   '/shortcuts.js': {file: 'shortcuts.js', type: 'text/javascript; charset=utf-8'},
   '/styles.css': {file: 'styles.css', type: 'text/css; charset=utf-8'},
   '/icon.svg': {file: 'icon.svg', type: 'image/svg+xml'},

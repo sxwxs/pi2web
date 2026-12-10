@@ -10,6 +10,7 @@
     isInsidePath,
     matchWorkspace
   } = window.RemotePiBackendState;
+  const mentionPaths = window.MentionPath;
   const backendRegistry = new BackendRegistry(localStorage, location.origin);
   // The registry owns backend connections and their resource caches. This object
   // only keeps cross-backend UI selections and transient view state.
@@ -36,11 +37,14 @@
     resizeObserver: null,
     streams: new Map(),
     contextTarget: null,
-    mentionPath: '.',
+    // The @ picker lists one directory (resolved, `/`-separated) of mentionBackendId; mentionOptions is
+    // null until it loads. mentionDirText is the typed part before the name being completed.
+    mentionDir: null,
+    mentionBackendId: null,
+    mentionDirText: '',
     mentionStart: null,
     mentionEnd: null,
-    mentionPrefix: '',
-    mentionOptions: [],
+    mentionOptions: null,
     mentionFiltered: [],
     mentionIndex: 0,
     mentionRequest: 0,
@@ -874,35 +878,44 @@
     const token = match[0].slice(match[1]?.length || 0),
       start = end - token.length,
       replacementEnd = end + (token.startsWith('@"') && input.value[end] === '"' ? 1 : 0);
-    return {start, end, replacementEnd, query: match[2] ?? match[3] ?? ''};
+    return {
+      start,
+      end,
+      replacementEnd,
+      queryStart: start + (token.startsWith('@"') ? 2 : 1),
+      query: match[2] ?? match[3] ?? ''
+    };
   }
-  function mentionValue(relativePath, directory = false) {
-    const target = absolutePath(relativePath),
-      cwd = clean(state.agent?.cwd || absolutePath(state.treePath || '.'));
-    let value = isInside(target, cwd) ? relativeTo(target, cwd) : target;
-    if (directory && value !== '.') value += '/';
-    return value;
+  // Relative @ paths start at the Agent's cwd, because that is how the Agent reads them.
+  const mentionBase = () => state.agent?.cwd || (state.workspace ? absolutePath(state.treePath) : null);
+  const mentionBackendId = () => state.agent?.backendId || state.workspace?.backendId;
+  /** A Workspace-relative path as the composer writes it after `@`. */
+  function mentionValue(relativePath) {
+    const base = mentionBase(),
+      windows = mentionPaths.isWindowsPath(base),
+      target = mentionPaths.resolveMentionDir(absolutePath(relativePath), base, windows);
+    return mentionPaths.mentionText(target, base, windows) || '.';
   }
-  function writeMention(relativePath, {directory = false, close = true} = {}) {
-    if (!state.workspace) return;
+  /** Replace the @ token being typed (or insert at the caret) with `@value`; `close` ends it with a space. */
+  function writeMention(value, close) {
     const input = $('input'),
       context = mentionContext(),
       from = state.mentionStart ?? context?.start ?? input.selectionStart,
       to = state.mentionEnd ?? context?.replacementEnd ?? input.selectionStart;
-    const value = mentionValue(relativePath, directory),
-      quoted = value.includes(' '),
+    const quoted = value.includes(' '),
       mention = `@${quoted ? `"${value}"` : value}`;
     input.setRangeText(`${mention}${close ? ' ' : ''}`, from, to, 'end');
     state.mentionStart = from;
     state.mentionEnd = from + mention.length;
-    if (directory && !close && quoted) input.setSelectionRange(state.mentionEnd - 1, state.mentionEnd - 1);
+    if (!close && quoted) input.setSelectionRange(state.mentionEnd - 1, state.mentionEnd - 1);
     input.focus();
     if (close) closeMention();
   }
   function insertMention(relativePath) {
+    if (!state.workspace) return;
     state.mentionStart = null;
     state.mentionEnd = null;
-    writeMention(relativePath);
+    writeMention(mentionValue(relativePath), true);
   }
   function setMentionSelection(index) {
     const count = state.mentionFiltered.length;
@@ -916,29 +929,31 @@
       .forEach((element, i) => element.classList.toggle('selected', i === state.mentionIndex));
     $('mentionItems').querySelector('.picker-item.selected')?.scrollIntoView({block: 'nearest'});
   }
-  function browseMention(path) {
-    writeMention(path, {directory: true, close: false});
-    state.mentionPrefix = mentionValue(path, true);
-    void openMention(path, '');
-  }
+  /**
+   * Enter writes the chosen entry and ends the mention; Tab keeps it open and goes into a directory.
+   * The typed directory part is kept as written (relative or absolute), only the name is completed.
+   */
   function chooseMention(option, close) {
     if (!option) return;
-    if (option.type === 'directory' && !close && !option.current) {
-      browseMention(option.path);
+    const dirText = state.mentionDirText;
+    if (option.current) {
+      // The listed directory itself, without its trailing separator unless it is a root (`C:\`, `/`).
+      writeMention(dirText.replace(/(?<=[^\\/:])[\\/]$/, '') || '.', true);
       return;
     }
-    writeMention(option.path, {close});
-    if (!close) state.mentionPrefix = '';
+    const separator = mentionPaths.isWindowsPath(state.mentionDir) ? '\\' : '/',
+      browse = option.type === 'directory' && !close;
+    writeMention(`${dirText}${option.name}${browse ? separator : ''}`, close);
+    if (!close) syncMention();
   }
   function renderMentionItems(filter = '') {
-    const query = filter.toLocaleLowerCase(),
-      options = state.mentionOptions.filter(
-        option =>
-          !query ||
-          (!option.current &&
-            (option.name.toLocaleLowerCase().includes(query) ||
-              option.path.toLocaleLowerCase().includes(query)))
-      );
+    // Only the name counts: every entry shares the listed directory.
+    const options = filter
+      ? mentionPaths.rankByName(
+          filter,
+          state.mentionOptions.filter(option => !option.current)
+        )
+      : state.mentionOptions;
     state.mentionFiltered = options;
     state.mentionIndex = 0;
     if (!options.length) {
@@ -959,39 +974,89 @@
       })
     );
   }
-  async function openMention(path = state.treePath, filter = '') {
-    if (!state.workspace) return;
-    const request = ++state.mentionRequest;
-    state.mentionPath = path;
+  /**
+   * Follow the @ token at the caret: list the directory its text names (`sub/`, `../x/`, `C:\src\`,
+   * `d:`, `/`), asking the backend only when that directory changes, i.e. when a separator is typed or
+   * deleted, and filter the listing by the name after the last separator.
+   */
+  function syncMention() {
+    const context = mentionContext(),
+      base = mentionBase(),
+      backendId = mentionBackendId();
+    if (!context || !base || !backendId) return closeMention();
+    const windows = mentionPaths.isWindowsPath(base),
+      {dir, name} = mentionPaths.splitMentionQuery(context.query, windows),
+      target = mentionPaths.resolveMentionDir(dir, base, windows);
+    state.mentionStart = context.start;
+    state.mentionEnd = context.replacementEnd;
+    state.mentionDirText = dir ?? '';
+    if (
+      state.mentionDir === null ||
+      state.mentionBackendId !== backendId ||
+      !mentionPaths.sameDir(state.mentionDir, target, windows)
+    ) {
+      void loadMentionDir(backendId, target, windows);
+      return;
+    }
+    // Still loading, or the directory does not exist: keep what is shown.
+    if (!state.mentionOptions) return;
+    // The backend found the directory, so write it the Windows way. Same length: the caret stays put.
+    if (windows && dir?.includes('/')) {
+      state.mentionDirText = dir.replace(/\//g, '\\');
+      $('input').setRangeText(
+        state.mentionDirText,
+        context.queryStart,
+        context.queryStart + dir.length,
+        'preserve'
+      );
+    }
+    renderMentionItems(name);
+  }
+  async function loadMentionDir(backendId, dir, windows) {
+    const request = ++state.mentionRequest,
+      path = mentionPaths.nativePath(dir, windows);
+    Object.assign(state, {mentionDir: dir, mentionBackendId: backendId, mentionOptions: null});
+    state.mentionFiltered = [];
     closeLibrary();
     $('mentionPicker').hidden = false;
-    $('mentionPath').textContent = absolutePath(path);
+    $('mentionPath').textContent = path;
+    $('mentionItems').replaceChildren();
     try {
-      const items = await requestBackend(
-        state.workspace.backendId,
-        `/api/v1/workspaces/${encodeURIComponent(state.workspace.id)}/tree?path=${encodeURIComponent(path)}`
-      );
+      const {entries} = await requestBackend(backendId, `/api/v1/directory?path=${encodeURIComponent(path)}`);
       if (request !== state.mentionRequest) return;
       state.mentionOptions = [
-        {name: '引用当前目录', path, type: 'directory', current: true, label: '📁 引用当前目录'},
-        ...items.map(item => ({
-          name: item.name,
-          path: joinPath(path, item.name),
-          type: item.type,
+        {name: '', type: 'directory', current: true, label: '📁 引用当前目录'},
+        ...entries.map(entry => ({
+          name: entry.name,
+          type: entry.type,
           current: false,
-          label: `${item.type === 'directory' ? '📁' : '📄'} ${item.name}`
+          label: `${entry.type === 'directory' ? '📁' : '📄'} ${entry.name}`
         }))
       ];
-      renderMentionItems(filter);
+      // The composer may have moved on while this loaded.
+      syncMention();
     } catch (error) {
-      if (request === state.mentionRequest) $('mentionItems').textContent = error.message;
+      if (request === state.mentionRequest)
+        $('mentionItems').textContent = error.status === 404 ? '路径不存在' : error.message;
     }
+  }
+  /** Up one directory: the @ token becomes the parent, written relative to the Agent cwd when inside it. */
+  function mentionParent() {
+    if (state.mentionDir === null) return;
+    const base = mentionBase(),
+      windows = mentionPaths.isWindowsPath(base);
+    writeMention(mentionPaths.mentionDirText(mentionPaths.parentDir(state.mentionDir), base, windows), false);
+    syncMention();
   }
   function closeMention() {
     state.mentionRequest++;
-    state.mentionStart = null;
-    state.mentionEnd = null;
-    state.mentionPrefix = '';
+    Object.assign(state, {
+      mentionStart: null,
+      mentionEnd: null,
+      mentionDir: null,
+      mentionDirText: '',
+      mentionOptions: null
+    });
     $('mentionPicker').hidden = true;
   }
   /**
@@ -5954,19 +6019,7 @@
       if (!$('mentionPicker').hidden) closeMention();
       return;
     }
-    const fresh = $('mentionPicker').hidden || state.mentionStart !== context.start;
-    state.mentionStart = context.start;
-    state.mentionEnd = context.replacementEnd;
-    if (fresh) {
-      state.mentionPrefix = '';
-      void openMention(state.treePath, context.query);
-      return;
-    }
-    const filter =
-      state.mentionPrefix && context.query.startsWith(state.mentionPrefix)
-        ? context.query.slice(state.mentionPrefix.length)
-        : context.query;
-    renderMentionItems(filter);
+    syncMention();
   };
   // Clearing hands the queued messages back, so nothing typed is lost when a run is redirected.
   $('messages').addEventListener('scroll', onMessagesScroll, {passive: true});
@@ -6024,7 +6077,7 @@
       $('input').focus();
     }
   };
-  $('mentionUp').onclick = () => browseMention(parentPath(state.mentionPath));
+  $('mentionUp').onclick = mentionParent;
   $('mentionClose').onclick = closeMention;
   $('workspaceBack').onclick = () => mobileBack('home');
   $('fileBack').onclick = () => mobileBack('workspace');
