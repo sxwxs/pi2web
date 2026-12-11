@@ -80,10 +80,14 @@
     advice: new Map(),
     // Active completion watches owned by each orchestrator Agent; see renderWatchBar.
     watches: new Map(),
+    // Results of finished runs nobody has looked at yet (server-kept, shared by all devices).
+    unseen: new Map(),
     // Unseen scheduled-task timeout alerts for the header badge.
     scheduleAlerts: [],
     followUpBackendId: null,
     followUpRequest: 0,
+    callBackendId: null,
+    callSettingsRequest: 0,
     // The template / history picker next to the composer.
     library: {
       tab: localStorage.rpLibraryTab === 'history' ? 'history' : 'templates',
@@ -189,6 +193,7 @@
     document.body.dataset.mobileView = view;
     $('workspaceHeading').textContent = view === 'home' ? 'Workspace' : state.workspace?.label || 'Workspace';
     $('mobileAgentActions').closest('.toolbar')?.classList.remove('actions-open');
+    if (view === 'agent') markViewedSeen();
     if (!isMobile()) return;
     const historyState = {...(history.state || {}), rpView: view};
     if (replace) history.replaceState(historyState, '');
@@ -376,6 +381,9 @@
       if (splitResourceKey(agentId).backendId === backend.id) state.advice.delete(agentId);
     for (const agentId of [...state.watches.keys()])
       if (splitResourceKey(agentId).backendId === backend.id) state.watches.delete(agentId);
+    for (const agentId of [...state.unseen.keys()])
+      if (splitResourceKey(agentId).backendId === backend.id) state.unseen.delete(agentId);
+    agentCalls.backendGone(backend.id);
     state.scheduleAlerts = state.scheduleAlerts.filter(alert => alert.backendId !== backend.id);
     renderScheduleBadge();
     clearWorkspaceSelection(backend.id);
@@ -1519,7 +1527,7 @@
   let listCards = new Map();
   const listKey = (kind, id) => `${kind}:${id}`;
   const AGENT_CARD =
-    '<div class="agent-top"><span class="orchestrator-tag" hidden>总控</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
+    '<div class="agent-top"><span class="orchestrator-tag" hidden>总控</span><span class="unseen-mark" hidden title="有新结果未查看">●</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
   const TERMINAL_CARD =
     '<div class="agent-top"><span class="terminal-kind">&gt;_</span><b></b><span class="state-badge"></span><span class="backend-tag" hidden></span></div><small></small>';
   function createListCard(kind, id) {
@@ -1542,6 +1550,7 @@
       subtitle: part('small'),
       backend: part('.backend-tag'),
       advice: part('.advice-mark'),
+      unseen: part('.unseen-mark'),
       key: part('.key-binding'),
       template: part('.template-tag'),
       activityLine: part('.agent-activity'),
@@ -1582,6 +1591,9 @@
     const isOrchestrator = item.profile === 'orchestrator';
     card.el.classList.toggle('orchestrator', isOrchestrator);
     if (card.orchestrator) setProp(card.orchestrator, 'hidden', !isOrchestrator);
+    const unseen = state.unseen.has(item.agentId);
+    card.el.classList.toggle('unseen', unseen);
+    setProp(card.unseen, 'hidden', !unseen);
     const advice = state.advice.get(item.agentId);
     setProp(card.advice, 'hidden', !advice);
     if (advice) {
@@ -1628,6 +1640,7 @@
   function renderListItem(kind, id) {
     const card = listCards.get(listKey(kind, id));
     if (card) updateListCard(card, card.item);
+    if (kind === 'agent' && state.unseen.has(id)) renderUnseenPanel();
   }
   const recentTime = (value, fallback) => {
     const time = Date.parse(value || fallback || '');
@@ -1708,6 +1721,7 @@
       : `已显示 ${items.length} / ${allItems.length}`;
     $('loadMoreAgents').hidden = items.length >= allItems.length;
     $('loadMoreAgents').disabled = items.length >= allItems.length;
+    renderUnseenPanel();
   }
   async function loadAgentContexts(agents = state.agents) {
     await Promise.allSettled(
@@ -2125,6 +2139,7 @@
     renderQueueBar();
     renderAdviceBar();
     renderWatchBar();
+    markViewedSeen();
     try {
       loadTimeline(agent);
       await loadSessionIdentity();
@@ -2617,6 +2632,8 @@
     saveTimelineCache();
     // A reconnect or branch switch re-renders; a reader scrolled up keeps their place.
     if (state.followOutput) followLatest();
+    // Now the latest result is on screen.
+    markViewedSeen();
   }
   async function loadOlderItems(limit = TIMELINE_PAGE) {
     const timeline = state.timeline;
@@ -2896,6 +2913,91 @@
     else if (!state.advice.delete(agentId)) return;
     renderListItem('agent', agentId);
     if (state.agent?.agentId === agentId) renderAdviceBar();
+  }
+  // ---- Unseen results: a finished run whose session no device has shown since.
+  /**
+   * The Agent's transcript is on screen: selected, its snapshot rendered (not loading, failed or from
+   * before a reconnect), the page visible, and on a phone its view open.
+   */
+  function agentInView(agentId) {
+    return (
+      state.selectedKind === 'agent' &&
+      state.agent?.agentId === agentId &&
+      state.timeline?.agentId === agentId &&
+      state.timeline.ready &&
+      document.visibilityState === 'visible' &&
+      (!isMobile() || state.mobileView === 'agent')
+    );
+  }
+  function setUnseen(agentId, result) {
+    if (result) state.unseen.set(agentId, result);
+    else if (!state.unseen.delete(agentId)) return;
+    renderListItem('agent', agentId);
+    renderUnseenPanel();
+    if (result) markViewedSeen();
+  }
+  function markSeen(agentId) {
+    if (!state.unseen.has(agentId)) return;
+    const {backendId, remoteId} = splitResourceKey(agentId),
+      backend = backendOf(backendId);
+    if (backend?.ws?.readyState !== WebSocket.OPEN) return;
+    // Which result was seen: one that finishes while this is under way must stay new.
+    const {settledAt} = state.unseen.get(agentId);
+    backend.ws.send(JSON.stringify({type: 'mark_seen', agentId: remoteId, settledAt}));
+    setUnseen(agentId, null);
+  }
+  function markViewedSeen() {
+    const agentId = state.agent?.agentId;
+    if (agentId && state.unseen.has(agentId) && agentInView(agentId)) markSeen(agentId);
+  }
+  const unseenTime = time => {
+    const date = new Date(time),
+      clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    return date.toDateString() === new Date().toDateString()
+      ? clock
+      : `${date.getMonth() + 1}/${date.getDate()} ${clock}`;
+  };
+  /** The 待查看 list above the sessions: every unseen result of a listed Agent, newest first. */
+  function renderUnseenPanel() {
+    const panel = $('unseenResults');
+    if (!panel) return;
+    const items = state.agents
+      .filter(agent => state.unseen.has(agent.agentId))
+      .filter(agent => !state.backendFilter || agent.backendId === state.backendFilter)
+      .map(agent => ({agent, result: state.unseen.get(agent.agentId)}))
+      .sort((a, b) => b.result.settledAt - a.result.settledAt);
+    panel.hidden = !items.length;
+    $('unseenCount').textContent = String(items.length);
+    $('unseenItems').replaceChildren(
+      ...items.map(({agent, result}) => {
+        const row = el(
+          'div',
+          {
+            className: `unseen-item unseen-${result.outcome}`,
+            title: '打开 Session 查看结果',
+            onclick: () => selectAgent(agent).catch(error => toast(error.message))
+          },
+          el(
+            'div',
+            {className: 'unseen-head'},
+            el('span', {textContent: result.outcome === 'error' ? '⚠️' : '✅'}),
+            el('b', {textContent: agentLabel(agent)}),
+            el('small', {textContent: unseenTime(result.settledAt)})
+          ),
+          el('div', {className: 'unseen-preview', textContent: result.preview})
+        );
+        const actions = unseenActions(agent);
+        if (actions.length) row.querySelector('.unseen-head').append(...actions);
+        return row;
+      })
+    );
+  }
+  /** Extra buttons of an unseen row (the call feature adds one). */
+  let unseenActions = () => [];
+  function markAllSeen() {
+    for (const agentId of [...state.unseen.keys()])
+      if (!state.backendFilter || splitResourceKey(agentId).backendId === state.backendFilter)
+        markSeen(agentId);
   }
   async function dismissAdvice(agentId) {
     setAgentAdvice(agentId, null);
@@ -3296,6 +3398,7 @@
     }
   }
   async function toggleVoiceInput() {
+    // Stopping a recording is always possible; a call only keeps new ones from starting.
     if (state.voiceStream) return stopSottoStream(state.voiceStream);
     if (state.mediaRecorder) {
       if (state.mediaRecorder.state === 'recording') {
@@ -3304,6 +3407,7 @@
       }
       return;
     }
+    if (agentCalls.micBusy()) return toast('通话中，麦克风由来电使用');
     if ($('voiceInput').disabled) return;
     if (!state.voiceSttEnabled) return toast('服务端未启用语音识别');
     if (!state.agent) return toast('请先选择 Agent');
@@ -3462,6 +3566,7 @@
     }
   }
   function handleAgentEvent(message) {
+    if (agentCalls.handleMessage(message)) return;
     if (message.type === 'draft_event') {
       handleDraftEvent(message);
       return;
@@ -3481,6 +3586,10 @@
       setAgentAdvice(message.agentId, message.advice || null);
       return;
     }
+    if (message.type === 'result_unseen') {
+      setUnseen(message.agentId, message.result || null);
+      return;
+    }
     if (message.type === 'orchestrator_watches') {
       setAgentWatches(message.agentId, message.watches || []);
       return;
@@ -3490,9 +3599,10 @@
       return;
     }
     if (message.type === 'agent_state') {
-      // subscribe_all resends every current advice and watch list right after the states.
+      // subscribe_all resends every current advice, watch list and unseen result right after the states.
       setAgentAdvice(message.agentId, null);
       setAgentWatches(message.agentId, []);
+      setUnseen(message.agentId, null);
       sessionKeyboard.updateAgent({...message.state, agentId: message.agentId});
       setAgentStatus(message.agentId, message.state.status);
       setAgentQueue(message.agentId, message.state.activity?.queue);
@@ -3696,6 +3806,8 @@
     };
     ws.onclose = () => {
       if (backend.ws !== ws || backend.manuallyClosed) return;
+      // A call belongs to the socket that answered it: the server hung up, the reconnect cannot resume it.
+      agentCalls.backendGone(backend.id, '连接已断开，通话已结束');
       backend.reconnecting = true;
       updateHeaderStatus();
       const delays = [1000, 2000, 4000, 8000, 15000, 30000],
@@ -3765,7 +3877,7 @@
       new Notification('Agent 完成', {
         body: `${agentLabel(agent)} 已转为空闲\n本地时间：${new Date(occurredAt * 1000).toLocaleString()}\nUnix 时间戳：${occurredAt}`,
         timestamp: occurredAt * 1000,
-        tag: `remote-pi-${agent.agentId}-${occurredAt}`
+        tag: `remote-pi-${agent.agentId}`
       });
     } catch (error) {
       console.error('Unable to show notification', error);
@@ -4007,6 +4119,111 @@
       $('saveFollowUp').disabled = !backendOf(backendId);
     }
   }
+  /** Call settings belong to a backend, like the follow-up settings; the voice to this browser. */
+  async function loadCallSettings() {
+    const backend = followUpConfigBackend(),
+      request = ++state.callSettingsRequest;
+    state.callBackendId = null;
+    $('saveCalls').disabled = true;
+    if (!backend) {
+      $('callsStatus').textContent = '连接 Backend 后可以配置来电。';
+      return;
+    }
+    $('callsStatus').textContent = `正在读取「${backend.name}」的来电设置和 Pi 模型列表…`;
+    void loadCallVoices();
+    try {
+      const [data, capabilities] = await Promise.all([
+        requestBackend(backend.id, '/api/v1/agent-calls'),
+        requestBackend(backend.id, '/api/v1/agent-calls/models').catch(error => ({error}))
+      ]);
+      if (request !== state.callSettingsRequest || !$('configDialog').open) return;
+      const settings = data.settings,
+        models = capabilities.models || [],
+        key = model =>
+          `${encodeURIComponent(model.provider)}/${encodeURIComponent(model.id ?? model.modelId)}`,
+        saved = settings.model ? key(settings.model) : '';
+      const options = [
+        el('option', {
+          value: '',
+          textContent: capabilities.model
+            ? `Pi 默认模型（${capabilities.model.name || capabilities.model.id}）`
+            : 'Pi 默认模型'
+        }),
+        ...models.map(model =>
+          el('option', {value: key(model), textContent: `${model.name || model.id} · ${model.provider}`})
+        )
+      ];
+      if (saved && !models.some(model => key(model) === saved))
+        options.push(
+          el('option', {
+            value: saved,
+            textContent: `${settings.model.provider}/${settings.model.modelId}（当前不可用）`
+          })
+        );
+      $('callsModel').replaceChildren(...options);
+      $('callsModel').value = saved;
+      $('callsEnabled').checked = !!settings.enabled;
+      $('callsThinking').value = settings.thinkingLevel || 'off';
+      state.callBackendId = backend.id;
+      $('saveCalls').disabled = false;
+      $('callsStatus').textContent = `设置保存在 Backend「${backend.name}」，对它的所有 Agent 生效${
+        capabilities.error ? `；读取模型列表失败：${capabilities.error.message}` : ''
+      }。`;
+    } catch (error) {
+      if (request === state.callSettingsRequest)
+        $('callsStatus').textContent = `读取失败：${error.message}（Backend 可能版本过旧）`;
+    }
+  }
+  async function loadCallVoices() {
+    const select = $('callsVoice'),
+      backend = localBackend(),
+      chosen = localStorage.rpCallVoice || '';
+    const keep = [el('option', {value: '', textContent: 'Sotto 默认'})];
+    if (!backend?.statusInfo?.sottoStt?.enabled) {
+      select.replaceChildren(
+        ...keep,
+        el('option', {value: '', textContent: '（本机 Sotto 未启用）', disabled: true})
+      );
+      return;
+    }
+    try {
+      const voices = await requestBackend(backend.id, '/api/v1/speech/voices');
+      select.replaceChildren(
+        ...keep,
+        ...voices.map(voice => el('option', {value: voice.id, textContent: voice.label}))
+      );
+      if (chosen && !voices.some(voice => voice.id === chosen))
+        select.append(el('option', {value: chosen, textContent: `${chosen}（未安装）`}));
+      select.value = chosen;
+    } catch (error) {
+      select.replaceChildren(
+        ...keep,
+        el('option', {value: '', disabled: true, textContent: `读取失败：${error.message}`})
+      );
+    }
+  }
+  async function saveCallSettings() {
+    const backendId = state.callBackendId;
+    if (!backendId) return toast('请先连接 Backend 并读取设置');
+    const [provider, modelId] = $('callsModel').value.split('/').map(decodeURIComponent);
+    $('saveCalls').disabled = true;
+    try {
+      const data = await requestBackend(backendId, '/api/v1/agent-calls', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: $('callsEnabled').checked,
+          model: $('callsModel').value ? {provider, modelId} : null,
+          thinkingLevel: $('callsThinking').value
+        })
+      });
+      localStorage.rpCallVoice = $('callsVoice').value;
+      toast(data.settings.enabled ? 'Agent 来电已开启' : '来电设置已保存（不自动来电）');
+    } catch (error) {
+      toast(`保存来电设置失败：${error.message}`);
+    } finally {
+      $('saveCalls').disabled = !backendOf(backendId);
+    }
+  }
   function updateConfigUi() {
     const connected = connectedBackends().length;
     $('configConnectionStatus').textContent = connected ? `已连接 ${connected} 个 backend` : '当前未配对';
@@ -4024,6 +4241,7 @@
     void loadSottoSettings();
     void loadVoiceCorrectionSettings();
     void loadFollowUpSettings();
+    void loadCallSettings();
   }
 
   async function saveMailSettings() {
@@ -4102,6 +4320,7 @@
       binding = kind === 'agent' && sessionKeyboard.getBinding(item.agentId);
     $('menuForkAgent').hidden = kind !== 'agent';
     $('menuForkLatest').hidden = kind !== 'agent';
+    $('menuCallAgent').hidden = kind !== 'agent';
     const noDirectory = kind === 'agent' && item.profile === 'orchestrator';
     $('menuNewAgentHere').hidden = noDirectory;
     $('menuNewTerminalHere').hidden = noDirectory;
@@ -5608,6 +5827,10 @@
   $('configSave').onclick = saveMailSettings;
   $('saveVoiceInput').onclick = () => void saveVoiceInputSettings();
   $('saveFollowUp').onclick = () => void saveFollowUpSettings();
+  $('saveCalls').onclick = () => void saveCallSettings();
+  $('callsVoice').onchange = () => {
+    localStorage.rpCallVoice = $('callsVoice').value;
+  };
   $('connect').onclick = () => openPair();
   $('keyboardConnect').onclick = async () => {
     try {
@@ -5689,6 +5912,65 @@
     state.agentVisibleCount = state.agentPageSize;
     localStorage.rpAgentPageSize = String(state.agentPageSize);
     renderAgentList();
+  };
+  // ---- Agent 来电 (web/agent-call.js): this page's side of calls, with speech through the local Sotto.
+  const agentCalls = window.RemotePiAgentCalls.createAgentCalls({
+    send(backendId, message) {
+      const backend = backendOf(backendId);
+      if (backend?.ws?.readyState !== WebSocket.OPEN) return false;
+      backend.ws.send(JSON.stringify(message));
+      return true;
+    },
+    // Like dictation: microphone audio and speech never go to a remote Backend.
+    speechBackend: () => {
+      const backend = localBackend();
+      return backend?.statusInfo?.sottoStt?.enabled ? backend : null;
+    },
+    voice: () => localStorage.rpCallVoice || '',
+    agent: agentId => state.agents.find(agent => agent.agentId === agentId),
+    agentKey: resourceKey,
+    splitKey: splitResourceKey,
+    label: agentLabel,
+    openAgent: agentId => {
+      const agent = state.agents.find(item => item.agentId === agentId);
+      if (agent) selectAgent(agent).catch(error => toast(error.message));
+    },
+    stopDictation: () => {
+      if (state.voiceStream) finishSottoStream(state.voiceStream, true, '来电接通，语音输入已停止');
+    },
+    toast,
+    notify(title, body, tag) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      try {
+        // Same tag as the Agent's completion notice: it replaces that one instead of alerting twice.
+        new Notification(title, {body, tag});
+      } catch (error) {
+        console.error('Unable to show notification', error);
+      }
+    }
+  });
+  unseenActions = agent => [
+    el('button', {
+      type: 'button',
+      textContent: '📞',
+      title: '让它来电汇报',
+      onclick: event => {
+        event.stopPropagation();
+        void agentCalls.request(agent.agentId);
+      }
+    })
+  ];
+  $('callPill').onclick = () => agentCalls.expand();
+  $('menuCallAgent').onclick = () => {
+    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
+    $('agentContextMenu').hidden = true;
+    if (agent) void agentCalls.request(agent.agentId);
+  };
+  $('markAllSeen').onclick = event => {
+    // The button sits in the panel's summary: do not also fold the panel.
+    event.preventDefault();
+    event.stopPropagation();
+    markAllSeen();
   };
   $('loadMoreAgents').onclick = () => {
     state.agentVisibleCount += state.agentPageSize;
@@ -6104,6 +6386,8 @@
     stopVoiceAudio();
   });
   window.addEventListener('focus', updateNotificationButton);
+  // A result that finished while the page was in the background is seen once the page is shown again.
+  document.addEventListener('visibilitychange', markViewedSeen);
   // Another device of the same backend may have sent something since. Not while ↑/↓ browses the list:
   // a shifted list would make the recalled entry look edited and lose the saved draft.
   window.addEventListener('focus', () => {
@@ -6116,6 +6400,7 @@
     if (kind !== 'agent') return false;
     if (item.status === 'waiting_for_user' || state.activities.get(item.agentId)?.dialogs?.length)
       return true;
+    if (state.unseen.has(item.agentId)) return true;
     const advice = state.advice.get(item.agentId);
     return advice?.state === 'ready' && ['needs_user', 'continue'].includes(advice.outcome);
   }

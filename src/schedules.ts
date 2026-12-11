@@ -98,6 +98,8 @@ export type SchedulerOptions = {
   metadata: MetadataStore;
   templates: AgentTemplateStore;
   mailNotifier?: MailNotifier;
+  /** Server-wide cleanup for an archived Agent (watches, unseen result, calls). */
+  onAgentRemoved?: (agentId: string) => void;
   tickMs?: number;
   now?: () => number;
   log?: (message: string) => void;
@@ -914,6 +916,7 @@ export class ScheduleManager {
       await this.options.agents.dispose(agentId).catch(() => {});
       const record = await this.options.agents.archive(agentId);
       this.options.metadata.archiveAgent(record);
+      this.options.onAgentRemoved?.(agentId);
     } catch {
       /* Ignore if already removed or still winding down. */
     } finally {

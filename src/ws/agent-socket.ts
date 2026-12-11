@@ -1,4 +1,5 @@
 import {WebSocket} from 'ws';
+import {randomUUID} from 'node:crypto';
 import type {AgentManager} from '../agents.js';
 import type {DetailMessage} from '../agent-feed.js';
 import type {DraftHub} from '../drafts.js';
@@ -7,6 +8,8 @@ import type {VoiceManager} from '../voice.js';
 import type {FollowUpAdvisor} from '../follow-up-advisor.js';
 import type {OrchestratorHub} from '../orchestrator/hub.js';
 import type {ScheduleManager} from '../schedules.js';
+import type {UnseenResults} from '../unseen-results.js';
+import type {AgentCallService} from '../agent-calls/service.js';
 
 export type AgentSocketContext = {
   agents: AgentManager;
@@ -18,6 +21,8 @@ export type AgentSocketContext = {
   /** Adds what a person typed to the shared composer history. Never throws. */
   recordPrompt?: (text: string) => void;
   followUp?: FollowUpAdvisor;
+  unseen?: UnseenResults;
+  calls?: AgentCallService;
   /** Every open socket, so the server can count and close them. */
   clients: Set<WebSocket>;
 };
@@ -66,6 +71,8 @@ const BATCH_WINDOW_MS = 100;
  */
 export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
   ctx.clients.add(ws);
+  /** Owner identity for the call this socket answers. */
+  const socketId = randomUUID();
   const subscriptions = new Map<string, () => void>();
   let focused: string | undefined;
   /** Running tools whose card this client has expanded. */
@@ -146,6 +153,15 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
   const unsubscribeFollowUp = ctx.followUp?.subscribe((agentId, advice) => {
     if (subscriptions.has('*')) send({type: 'follow_up_advice', agentId, advice});
   });
+  const unsubscribeUnseen = ctx.unseen?.subscribe((agentId, result) => {
+    if (subscriptions.has('*')) send({type: 'result_unseen', agentId, result});
+  });
+  const unsubscribeCalls = ctx.calls?.subscribe(change => {
+    if (change.type === 'queue') {
+      if (subscriptions.has('*')) send({type: 'call_queue', calls: ctx.calls!.views(socketId)});
+    } else if (change.owner === socketId)
+      send({type: 'call_event', callId: change.callId, event: change.event});
+  });
   const unsubscribeWatches = ctx.orchestratorHub?.subscribe((agentId, watches) => {
     if (subscriptions.has('*')) send({type: 'orchestrator_watches', agentId, watches});
   });
@@ -161,6 +177,9 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
     unsubscribeVoice?.();
     unsubscribeNamer?.();
     unsubscribeFollowUp?.();
+    unsubscribeUnseen?.();
+    unsubscribeCalls?.();
+    ctx.calls?.ownerGone(socketId);
     unsubscribeWatches?.();
     unsubscribeSchedules?.();
     for (const unsubscribe of subscriptions.values()) unsubscribe();
@@ -183,6 +202,15 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           ctx.drafts.ack(String(m.id ?? ''));
           return;
         }
+        // The client showed the Agent's session: the result it showed (settledAt) is no longer new on any
+        // device. A newer one that finished while this message was under way stays unseen.
+        if (m.type === 'mark_seen') {
+          ctx.unseen?.markSeen(
+            String(m.agentId ?? ''),
+            Number.isFinite(m.settledAt) ? Number(m.settledAt) : undefined
+          );
+          return;
+        }
         if (m.type === 'subscribe_all') {
           subscriptions.get('*')?.();
           // State first: events that follow are then always newer than what the client holds.
@@ -197,6 +225,10 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           const known = new Set(agents.map(agent => agent.agentId));
           for (const [agentId, advice] of ctx.followUp?.all() ?? [])
             if (known.has(agentId)) send({type: 'follow_up_advice', agentId, advice});
+          for (const [agentId, result] of ctx.unseen?.all() ?? [])
+            if (known.has(agentId)) send({type: 'result_unseen', agentId, result});
+          // `replay`: calls that were already waiting, which a client should not announce again.
+          if (ctx.calls) send({type: 'call_queue', calls: ctx.calls.views(socketId), replay: true});
           for (const [agentId, watches] of ctx.orchestratorHub?.all() ?? [])
             if (known.has(agentId)) send({type: 'orchestrator_watches', agentId, watches});
           subscriptions.set(
@@ -259,6 +291,20 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           }
           const disposition = await ctx.agents.submitCommand(m.agentId, m.type, m.message);
           send({type: 'command_result', requestId: m.requestId, success: true, disposition});
+          return;
+        }
+        if (typeof m.type === 'string' && m.type.startsWith('call_') && ctx.calls) {
+          const calls = ctx.calls,
+            callId = String(m.callId ?? '');
+          let data: unknown;
+          if (m.type === 'call_request') data = await calls.request(String(m.agentId ?? ''), socketId);
+          else if (m.type === 'call_answer') await calls.answer(callId, socketId);
+          else if (m.type === 'call_decline') calls.decline(callId);
+          else if (m.type === 'call_hangup') await calls.hangup(callId, socketId);
+          else if (m.type === 'call_say') await calls.say(callId, socketId, String(m.text ?? ''));
+          else if (m.type === 'call_interrupt') await calls.interrupt(callId, socketId);
+          else throw new Error('Unknown command');
+          send({type: 'command_result', requestId: m.requestId, success: true, ...(data ? {data} : {})});
           return;
         }
         if (m.type === 'clear-queue') {

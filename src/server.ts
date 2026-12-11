@@ -14,10 +14,13 @@ import {VoiceCorrectionService} from './voice-correction.js';
 import {SessionNamer} from './session-namer.js';
 import {MailNotifier, type MailNotificationSettings} from './mail-notifier.js';
 import {DraftHub} from './drafts.js';
-import {AGENT_TEMPLATES_DIR, ORCHESTRATOR_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
+import {AGENT_TEMPLATES_DIR, CALLS_DIR, ORCHESTRATOR_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
 import {AgentTemplateStore} from './agent-templates.js';
 import {PromptTemplateStore} from './prompt-templates.js';
 import {FollowUpAdvisor, type FollowUpSettings} from './follow-up-advisor.js';
+import {UnseenResults} from './unseen-results.js';
+import {AgentCallService} from './agent-calls/service.js';
+import type {ConversationFactory} from './agent-calls/conversation.js';
 import {OrchestratorHub} from './orchestrator/hub.js';
 import {OrchestratorService} from './orchestrator/service.js';
 import type {OrchestratorToolBridge} from './orchestrator/pi-extension.js';
@@ -66,6 +69,9 @@ export type ServerOptions = {
   orchestratorDebounceMs?: number;
   /** Override scheduler polling tick interval (ms). */
   schedulerTickMs?: number;
+  /** Tests replace the Pi session behind Agent calls, and the grace period before one rings. */
+  callConversationFactory?: ConversationFactory;
+  callRingDelayMs?: number;
 };
 export {LOOPBACK_HOSTS};
 export class RemotePiServer {
@@ -79,6 +85,8 @@ export class RemotePiServer {
   templates: AgentTemplateStore;
   promptTemplates: PromptTemplateStore;
   readonly followUp: FollowUpAdvisor;
+  readonly unseen = new UnseenResults();
+  readonly calls: AgentCallService;
   orchestratorHub!: OrchestratorHub;
   orchestratorService!: OrchestratorService;
   schedules!: ScheduleManager;
@@ -149,6 +157,7 @@ export class RemotePiServer {
       metadata: this.metadata,
       templates: this.templates,
       mailNotifier: this.mailNotifier,
+      onAgentRemoved: agentId => this.agentRemoved(agentId),
       tickMs: options.schedulerTickMs,
       log: message => console.error(message)
     });
@@ -166,7 +175,19 @@ export class RemotePiServer {
       recordUserPrompt: (agentId, text) => {
         this.voice?.recordUserPrompt(agentId, text);
         this.sessionNamer?.recordUserPrompt(agentId, text);
-      }
+      },
+      onAgentRemoved: agentId => this.agentRemoved(agentId)
+    });
+    this.calls = new AgentCallService({
+      agents: this.agents,
+      unseen: this.unseen,
+      metadata: this.metadata,
+      callsDir: path.join(this.dataDir, CALLS_DIR),
+      readSession: input => this.orchestratorService.readSession(input),
+      sendToAgent: (agentId, message) => this.sendPrompt(agentId, message),
+      createConversation: options.callConversationFactory,
+      ringDelayMs: options.callRingDelayMs,
+      log: message => console.error(message)
     });
     this.terminals = options.terminals ?? new TerminalManager(this.workspaces);
     this.server = http.createServer((req, res) => void this.handle(req, res));
@@ -193,6 +214,8 @@ export class RemotePiServer {
             sessionNamer: this.sessionNamer,
             recordPrompt: text => this.recordPrompt(text),
             followUp: this.followUp,
+            unseen: this.unseen,
+            calls: this.calls,
             clients: this.clients
           },
           ws
@@ -238,6 +261,11 @@ export class RemotePiServer {
         console.error(`Ignoring invalid stored follow-up settings: ${(error as Error).message}`);
       }
     await this.loadMetadata();
+    this.unseen.init(
+      this.metadata.connection,
+      this.agents.list().map(agent => agent.agentId)
+    );
+    this.calls.init();
     this.orchestratorHub.start();
     this.schedules.start();
     this.unsubscribeMetadata = this.agents.subscribeAll((agentId, event) => {
@@ -263,6 +291,7 @@ export class RemotePiServer {
           cwd: record.cwd
         });
         this.followUp.handleAgentEvent(agentId, event.event);
+        this.unseen.handleAgentEvent(agentId, event.event);
       }
       if (
         ['message_end', 'agent_end', 'agent_settled', 'session_info_changed'].includes(
@@ -291,6 +320,19 @@ export class RemotePiServer {
       console.error(`Unable to record prompt history: ${(error as Error).message}`);
     }
   }
+  /** Every way an Agent is archived (Web UI, orchestrator, scheduler) ends what refers to it. */
+  private agentRemoved(agentId: string) {
+    this.orchestratorHub.handleAgentRemoved(agentId);
+    this.unseen.forget(agentId);
+    this.calls.handleAgentRemoved(agentId);
+  }
+  /** A message the user confirmed on a call: sent like a typed prompt, queued while the Agent runs. */
+  private async sendPrompt(agentId: string, message: string) {
+    this.recordPrompt(message);
+    this.voice?.recordUserPrompt(agentId, message);
+    this.sessionNamer?.recordUserPrompt(agentId, message);
+    return (await this.agents.submitCommand(agentId, 'prompt', message)) ?? 'handled';
+  }
   /** In-process bridge for `profile=orchestrator` Agents. Reuses server services directly without HTTP/tokens. */
   orchestratorToolBridge(): OrchestratorToolBridge {
     return {
@@ -313,6 +355,7 @@ export class RemotePiServer {
     };
   }
   async stop() {
+    await this.calls.close();
     await this.schedules.stop();
     await this.orchestratorHub.stop();
     this.unsubscribeMetadata?.();
@@ -321,6 +364,7 @@ export class RemotePiServer {
     this.voiceCorrection.close();
     this.sessionNamer?.close();
     this.followUp.close();
+    this.unseen.close();
     await this.mailNotifier?.close();
     await Promise.allSettled([...this.sessionIndexJobs.values(), ...this.agentIndexJobs.values()]);
     this.metadata.flush();
@@ -564,6 +608,7 @@ export class RemotePiServer {
             voiceCorrection: this.voiceCorrection.getSettings(),
             sessionNamingEnabled: !!this.sessionNamer,
             followUpAdviceEnabled: this.followUp.getSettings().enabled,
+            agentCallsEnabled: this.calls.getSettings().enabled,
             mailNotificationsConfigured: !!this.mailNotifier,
             mailNotificationsEnabled: this.mailNotifier?.getSettings().enabled ?? false
           }
@@ -594,6 +639,34 @@ export class RemotePiServer {
             res.off('close', cancel);
           }
         }
+      }
+      if (u.pathname === '/api/v1/agent-calls') {
+        if (req.method === 'GET')
+          return json(res, 200, {data: {settings: this.calls.getSettings(), calls: this.calls.views()}});
+        if (req.method === 'PUT')
+          return json(res, 200, {data: {settings: this.calls.updateSettings(await readJsonBody(req))}});
+      }
+      // Pi's model list, as for a new Agent, for choosing the model that makes the calls.
+      if (req.method === 'GET' && u.pathname === '/api/v1/agent-calls/models')
+        return json(res, 200, {
+          data: await this.agents.capabilityPreviewAt(path.join(this.dataDir, CALLS_DIR))
+        });
+      if (req.method === 'GET' && u.pathname === '/api/v1/agent-calls/history')
+        return json(res, 200, {data: this.calls.history(Number(u.searchParams.get('limit') ?? 20))});
+      if (req.method === 'GET' && u.pathname === '/api/v1/speech/voices')
+        return json(res, 200, {data: await this.sottoStt.voices()});
+      if (req.method === 'POST' && u.pathname === '/api/v1/speech') {
+        const body = await readJsonBody(req),
+          controller = new AbortController();
+        res.once('close', () => controller.abort());
+        const audio = await this.sottoStt.speech(body?.text, body?.voice, controller.signal);
+        res.writeHead(200, {'content-type': 'audio/pcm;rate=24000', 'cache-control': 'no-store'});
+        try {
+          for await (const chunk of audio as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
+        } catch {
+          /* The browser stopped listening (barge-in), or Sotto went away mid-sentence. */
+        }
+        return res.end();
       }
       if (u.pathname === '/api/v1/sotto-stt') {
         if (req.method === 'GET') return json(res, 200, {data: this.sottoStt.getSettings()});
@@ -682,7 +755,7 @@ export class RemotePiServer {
         metadata: this.metadata,
         workspaces: this.workspaces,
         orchestratorDir: this.orchestratorDir,
-        onAgentRemoved: (agentId: string) => this.orchestratorHub.handleAgentRemoved(agentId),
+        onAgentRemoved: (agentId: string) => this.agentRemoved(agentId),
         voice: this.voice,
         sottoStt: this.sottoStt,
         sessionNamer: this.sessionNamer,

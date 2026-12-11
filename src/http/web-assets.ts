@@ -15,6 +15,7 @@ const webFiles: Record<string, {file: string; type: string}> = {
   '/app.js': {file: 'app.js', type: 'text/javascript; charset=utf-8'},
   '/voice-pcm.js': {file: 'voice-pcm.js', type: 'text/javascript; charset=utf-8'},
   '/voice-correction.js': {file: 'voice-correction.js', type: 'text/javascript; charset=utf-8'},
+  '/agent-call.js': {file: 'agent-call.js', type: 'text/javascript; charset=utf-8'},
   '/backend-state.js': {file: 'backend-state.js', type: 'text/javascript; charset=utf-8'},
   '/hid-keyboard.js': {file: 'hid-keyboard.js', type: 'text/javascript; charset=utf-8'},
   '/activity-view.js': {file: 'activity-view.js', type: 'text/javascript; charset=utf-8'},

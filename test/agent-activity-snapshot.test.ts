@@ -237,7 +237,7 @@ describe('overview stream', () => {
     const client = await connect();
     client.send({type: 'subscribe_all'});
     await client.wait(m => m.type === 'subscribed_all');
-    expect(client.messages.map(m => m.type)).toEqual(['agent_state', 'subscribed_all']);
+    expect(client.messages.map(m => m.type)).toEqual(['agent_state', 'call_queue', 'subscribed_all']);
     const state = client.messages[0];
     expect(state).toMatchObject({
       agentId: agent.agentId,
