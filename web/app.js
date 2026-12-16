@@ -2426,15 +2426,17 @@
     if (lazy) card.details.addEventListener('toggle', () => void expandItem(card));
     return card;
   }
-  async function expandItem(card) {
-    if (!card.details.open || card.loaded) return;
-    card.loaded = true;
-    try {
-      renderCardBody(card.body, await loadItemBody(card.item), card.item.kind === 'assistant');
-    } catch (error) {
-      card.loaded = false;
-      renderCardBody(card.body, `加载失败：${error.message}`);
-    }
+  /** Loads a large body once: expanding the card and revealing the last message share the request. */
+  function expandItem(card) {
+    if (!card.details.open) return;
+    card.loading ??= loadItemBody(card.item).then(
+      body => renderCardBody(card.body, body, card.item.kind === 'assistant'),
+      error => {
+        card.loading = null;
+        renderCardBody(card.body, `加载失败：${error.message}`);
+      }
+    );
+    return card.loading;
   }
   async function loadItemBody(item) {
     const timeline = state.timeline,
@@ -2568,6 +2570,7 @@
       box.replaceChildren(fragment);
       timeline.items = [...page.items];
       if (!page.items.length) box.innerHTML = '<div class="empty">尚无消息</div>';
+      else expandLastMessage(timeline);
     }
     timeline.start = page.start;
     updateMessageHistoryControl();
@@ -2597,7 +2600,9 @@
       lastCallEntry: null,
       items: [],
       start: 0,
-      ready: false
+      ready: false,
+      // Opening the Agent, not a reconnect: its first snapshot shows the last message.
+      reveal: jumpToLatest
     };
     state.timeline = timeline;
     discardStreams();
@@ -2612,6 +2617,48 @@
     else box.scrollTop = top;
     if (!sendFocus(true) && !cached) box.innerHTML = '<div class="empty">等待连接 backend…</div>';
     for (const text of state.uncertainSends.get(agent.agentId) || []) showUncertainSend(agent.agentId, text);
+    if (cached && jumpToLatest) void revealLastMessage(timeline);
+  }
+
+  // ---- The last message is shown expanded. Opening a Session shows it from where it starts, so what
+  // was said last is read from its beginning, not from its end. While the Agent runs, the view
+  // follows its output instead.
+  const REVEAL_GAP = 8;
+  function lastMessageCard(timeline) {
+    for (let i = timeline.items.length - 1; i >= 0; i--) {
+      const item = timeline.items[i];
+      if (item.kind === 'user' || item.kind === 'assistant') return timeline.cards.get(item.id);
+    }
+    return undefined;
+  }
+  function expandLastMessage(timeline) {
+    const card = lastMessageCard(timeline);
+    if (!card) return;
+    card.details.open = true;
+    // Its toggle event comes later; a large body starts loading now so revealing it can wait for it.
+    if (card.item.body === undefined) void expandItem(card);
+  }
+  function scrollToCard(card) {
+    const box = $('messages');
+    box.scrollTop += card.details.getBoundingClientRect().top - box.getBoundingClientRect().top - REVEAL_GAP;
+    state.messagesScrollTop = box.scrollTop;
+    // A message taller than the view leaves the end below it, where the jump button leads.
+    setFollowOutput(box.scrollHeight - box.clientHeight - box.scrollTop <= 1);
+  }
+  async function revealLastMessage(timeline) {
+    const card = lastMessageCard(timeline);
+    if (!card || state.activities.get(timeline.agentId)?.run) return followLatest(true);
+    scrollToCard(card);
+    if (!card.loading) return;
+    const top = $('messages').scrollTop;
+    await card.loading;
+    // The loaded body is shown from its start too, unless the reader moved or the view was rebuilt.
+    if (
+      state.timeline === timeline &&
+      timeline.cards.get(card.item.id) === card &&
+      $('messages').scrollTop === top
+    )
+      scrollToCard(card);
   }
   /** Ask for a new snapshot, e.g. when the branch changed. */
   function refocus() {
@@ -2630,8 +2677,12 @@
     for (const text of state.uncertainSends.get(message.agentId) || [])
       showUncertainSend(message.agentId, text);
     saveTimelineCache();
+    if (timeline.reveal) {
+      timeline.reveal = false;
+      void revealLastMessage(timeline);
+    }
     // A reconnect or branch switch re-renders; a reader scrolled up keeps their place.
-    if (state.followOutput) followLatest();
+    else if (state.followOutput) followLatest();
     // Now the latest result is on screen.
     markViewedSeen();
   }
