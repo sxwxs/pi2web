@@ -18,7 +18,6 @@ export type CrossAgentServiceDeps = {
   templates: AgentTemplateStore;
   watchHub: WatchHub;
   schedules: ScheduleManager;
-  orchestratorDir: string;
   followUp?: FollowUpAdvisor;
   ensureSessionIndex: (workspace: Workspace, cwd: string, force?: boolean) => Promise<void>;
   indexAgentSession: (agentId: string) => Promise<void>;
@@ -92,6 +91,16 @@ export type SearchSessionsInput = {
 };
 
 const invalid = (message: string) => Object.assign(new Error(message), {code: 'INVALID_REQUEST'});
+/**
+ * Agents with cross-agent communication on do not message, control or watch each other, so two of them
+ * cannot keep waking each other up. Every Agent they create has it off.
+ */
+export function assertReachable(target: AgentRecord, action: 'message' | 'control' | 'watch') {
+  if (target.crossAgent)
+    throw invalid(
+      `Cannot ${action} agent ${target.agentId}: it has cross-agent communication on. Ask the user to do it instead.`
+    );
+}
 const MAX_ITEM_BODY_CHARS = 16_000;
 const MAX_READ_TEXT_CHARS = 4_000;
 
@@ -102,7 +111,7 @@ export class CrossAgentService {
     return this.deps.workspaces.list();
   }
 
-  async listModels(input: {workspaceId?: string; relativeCwd?: string; cwd?: string} = {}) {
+  async listModels(callerId: string, input: {workspaceId?: string; relativeCwd?: string; cwd?: string} = {}) {
     if (input.workspaceId) {
       return this.deps.agents.capabilityPreview(input.workspaceId, input.relativeCwd ?? '.');
     }
@@ -114,7 +123,7 @@ export class CrossAgentService {
           path.relative(matched.workspace.rootPath, matched.cwd) || '.'
         );
     }
-    return this.deps.agents.capabilityPreviewAt(this.deps.orchestratorDir, 'default');
+    return this.deps.agents.capabilityPreviewAt(this.deps.agents.get(callerId).record.cwd);
   }
 
   listTemplates() {
@@ -132,7 +141,7 @@ export class CrossAgentService {
       status?: string;
       workspaceId?: string;
       cwd?: string;
-      profile?: string;
+      crossAgent?: boolean;
       includeSelf?: boolean;
     } = {}
   ) {
@@ -144,7 +153,7 @@ export class CrossAgentService {
         if (!filter.includeSelf && record.agentId === callerId) return false;
         if (filter.status && record.status !== filter.status) return false;
         if (filter.workspaceId && record.workspaceId !== filter.workspaceId) return false;
-        if (filter.profile && record.profile !== filter.profile) return false;
+        if (filter.crossAgent !== undefined && record.crossAgent !== filter.crossAgent) return false;
         if (filter.cwd && !record.cwd.toLowerCase().startsWith(filter.cwd.toLowerCase())) return false;
         return true;
       })
@@ -163,7 +172,7 @@ export class CrossAgentService {
             ? this.deps.workspaces.get(record.workspaceId)?.label
             : undefined,
           cwd: record.cwd,
-          profile: record.profile,
+          crossAgent: record.crossAgent,
           status: snapshot.status,
           template: record.template ? {id: record.template.id, name: record.template.name} : undefined,
           createdAt: record.createdAt,
@@ -467,14 +476,14 @@ export class CrossAgentService {
       workspace.id,
       relativeCwd,
       sessionFile,
-      'default',
-      template
+      // Off: a worker cannot create or message agents in turn (see assertReachable).
+      {template, crossAgent: false}
     );
     try {
       if (input.model) {
         if (typeof input.model.provider !== 'string' || typeof input.model.modelId !== 'string')
           throw invalid('model.provider and model.modelId are required');
-        // Orchestrator-created workers must not overwrite the user's global default model.
+        // Workers created by an agent must not overwrite the user's global default model.
         await this.deps.agents.setModel(created.agentId, input.model.provider, input.model.modelId, false);
       }
       if (input.thinkingLevel) {
@@ -518,10 +527,8 @@ export class CrossAgentService {
 
   async sendMessage(callerId: string, input: SendWorkerInput) {
     if (!input.agentId) throw invalid('agentId is required');
-    if (input.agentId === callerId) throw invalid('An orchestrator cannot send messages to itself');
-    const target = this.deps.agents.get(input.agentId).record;
-    if (target.profile === 'orchestrator')
-      throw invalid('Cannot send orchestrator-managed messages to another orchestrator');
+    if (input.agentId === callerId) throw invalid('An agent cannot send messages to itself');
+    assertReachable(this.deps.agents.get(input.agentId).record, 'message');
     const message = typeof input.message === 'string' ? input.message : '';
     if (!message.trim()) throw invalid('message is required');
     const mode = input.mode ?? 'prompt';
@@ -567,6 +574,7 @@ export class CrossAgentService {
     if (input.action === 'watch') {
       if (!input.agentId) throw invalid('agentId is required for watch');
       const target = this.deps.agents.get(input.agentId).record;
+      assertReachable(target, 'watch');
       if (!['starting', 'streaming', 'waiting_for_user', 'stopping'].includes(target.status)) {
         throw invalid(
           `Agent ${input.agentId} is currently ${target.status} (no active run to watch). Use pi2web_read_session to inspect its latest output or pi2web_send_message with notifyOnComplete=true.`
@@ -589,9 +597,8 @@ export class CrossAgentService {
 
   async controlAgent(callerId: string, input: ControlWorkerInput) {
     if (!input.agentId) throw invalid('agentId is required');
-    if (input.agentId === callerId) throw invalid('An orchestrator cannot control itself with this tool');
-    const target = this.deps.agents.get(input.agentId).record;
-    if (target.profile === 'orchestrator') throw invalid('Cannot control another orchestrator Agent');
+    if (input.agentId === callerId) throw invalid('An agent cannot control itself with this tool');
+    assertReachable(this.deps.agents.get(input.agentId).record, 'control');
     switch (input.action) {
       case 'rename': {
         if (!input.sessionName?.trim()) throw invalid('sessionName is required for rename');
@@ -660,14 +667,13 @@ export class CrossAgentService {
       relativeCwd = path.relative(matched.workspace.rootPath, matched.cwd) || '.';
     }
     const notifyMode = input.notifyMode ?? 'none';
-    const notifyOrchestratorId =
-      notifyMode === 'orchestrator' ? input.notifyOrchestratorId || callerId : undefined;
+    const notifyAgentId = notifyMode === 'agent' ? input.notifyAgentId || callerId : undefined;
     return this.deps.schedules.createTask({
       ...input,
       workspaceId,
       relativeCwd,
       notifyMode,
-      notifyOrchestratorId
+      notifyAgentId
     });
   }
 
@@ -686,9 +692,7 @@ export class CrossAgentService {
       resolved.workspaceId = matched.workspace.id;
       resolved.relativeCwd = path.relative(matched.workspace.rootPath, matched.cwd) || '.';
     }
-    if (resolved.notifyMode === 'orchestrator' && !resolved.notifyOrchestratorId) {
-      resolved.notifyOrchestratorId = callerId;
-    }
+    if (resolved.notifyMode === 'agent' && !resolved.notifyAgentId) resolved.notifyAgentId = callerId;
     return this.deps.schedules.updateTask(id, resolved);
   }
 

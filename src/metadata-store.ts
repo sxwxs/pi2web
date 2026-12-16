@@ -53,9 +53,6 @@ const parseTemplate = (value: unknown): AgentTemplateSnapshot | undefined => {
   return;
 };
 
-const parseProfile = (value: unknown): AgentRecord['profile'] =>
-  value === 'orchestrator' ? 'orchestrator' : 'default';
-
 /** SQLite-backed pi2web metadata. Pi conversation JSONL files remain the source of truth. */
 export class MetadataStore {
   private db?: Database.Database;
@@ -100,6 +97,7 @@ export class MetadataStore {
         created_at INTEGER NOT NULL,
         last_active_at INTEGER NOT NULL,
         archived_at INTEGER,
+        cross_agent INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS settings (
@@ -142,7 +140,7 @@ export class MetadataStore {
     // System prompt template snapshot (JSON). Agents created before templates existed use Pi's prompt.
     if (!agentColumns.some(column => column.name === 'template'))
       db.exec('ALTER TABLE agents ADD COLUMN template TEXT');
-    // Orchestrator and standalone scheduled Agents have no Workspace. Rebuild the table in place for older DBs
+    // Standalone scheduled Agents (and former orchestrators) have no Workspace. Rebuild the table in place for older DBs
     // where workspace_id was NOT NULL; foreign_keys is paused only for the swap inside one transaction.
     if (agentColumns.some(column => column.name === 'workspace_id' && column.notnull === 1)) {
       db.pragma('foreign_keys = OFF');
@@ -175,6 +173,12 @@ export class MetadataStore {
       } finally {
         db.pragma('foreign_keys = ON');
       }
+    }
+    // Cross-agent communication replaced the orchestrator profile, whose Agents keep their tools. The
+    // profile column is no longer read or written. Added after the rebuild above, which predates it.
+    if (!agentColumns.some(column => column.name === 'cross_agent')) {
+      db.exec('ALTER TABLE agents ADD COLUMN cross_agent INTEGER NOT NULL DEFAULT 0');
+      db.exec("UPDATE agents SET cross_agent=1 WHERE profile='orchestrator'");
     }
     // Only stamp the initial version: keep existing user_version upgrades intact on restart.
     if (Number(db.pragma('user_version', {simple: true})) < 1) db.pragma('user_version = 1');
@@ -269,7 +273,7 @@ export class MetadataStore {
       sessionName: row.session_name ?? undefined,
       cwd: row.cwd,
       status: row.status,
-      profile: parseProfile(row.profile),
+      crossAgent: row.cross_agent === 1,
       ...(parseTemplate(row.template) ? {template: parseTemplate(row.template)} : {}),
       createdAt: new Date(row.created_at).toISOString(),
       lastActiveAt: new Date(row.last_active_at).toISOString()
@@ -280,7 +284,7 @@ export class MetadataStore {
       .prepare(
         // Ordinary state/index writes must not overwrite the conversation's template snapshot.
         // Only commitAgentTemplate may change it after creation.
-        `INSERT INTO agents(id,workspace_id,session_id,session_file,session_name,cwd,status,profile,template,created_at,last_active_at,archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,session_id=excluded.session_id,session_file=excluded.session_file,session_name=excluded.session_name,cwd=excluded.cwd,status=excluded.status,profile=excluded.profile,last_active_at=excluded.last_active_at,archived_at=excluded.archived_at`
+        `INSERT INTO agents(id,workspace_id,session_id,session_file,session_name,cwd,status,cross_agent,template,created_at,last_active_at,archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,session_id=excluded.session_id,session_file=excluded.session_file,session_name=excluded.session_name,cwd=excluded.cwd,status=excluded.status,cross_agent=excluded.cross_agent,last_active_at=excluded.last_active_at,archived_at=excluded.archived_at`
       )
       .run(
         record.agentId,
@@ -290,7 +294,7 @@ export class MetadataStore {
         record.sessionName ?? null,
         record.cwd,
         record.status,
-        record.profile ?? 'default',
+        record.crossAgent ? 1 : 0,
         record.template ? JSON.stringify(record.template) : null,
         asTime(record.createdAt),
         asTime(record.lastActiveAt),
@@ -465,11 +469,6 @@ export class MetadataStore {
     return !!this.database
       .prepare('SELECT 1 FROM sessions WHERE cwd=? AND session_file=? AND archived_at IS NULL')
       .get(cwd, sessionFile);
-  }
-  hasAnySession(sessionFile: string) {
-    return !!this.database
-      .prepare('SELECT 1 FROM sessions WHERE session_file=? AND archived_at IS NULL')
-      .get(sessionFile);
   }
   close() {
     if (!this.db) return;

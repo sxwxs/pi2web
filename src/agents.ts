@@ -133,6 +133,8 @@ export interface AgentBackend {
   listCommands(): Promise<SlashCommandSummary[]>;
   runBash(command: string, excludeFromContext?: boolean): Promise<BashRunResult>;
   abortBash(): void;
+  /** Show or hide the cross-agent tools; a running turn sees the change from its next model request. */
+  setCrossAgent(enabled: boolean): Promise<void>;
   subscribe(listener: (e: AgentEvent) => void): () => void;
   dispose(): Promise<void>;
 }
@@ -144,6 +146,8 @@ export class MockBackend implements AgentBackend {
   private timer?: ReturnType<typeof setTimeout>;
   private queue: AgentQueue = {steering: [], followUp: []};
   private pauseRequested = false;
+  /** Whether the cross-agent tools are shown; tests read it. */
+  crossAgent: boolean;
   constructor(
     agentId: string,
     cwd: string,
@@ -151,6 +155,7 @@ export class MockBackend implements AgentBackend {
     private readonly options: BackendOptions = {}
   ) {
     this.state = {agentId, sessionId, cwd, status: 'idle'};
+    this.crossAgent = options.crossAgent === true;
   }
   private emit(e: AgentEvent) {
     this.emitter.emit('event', e);
@@ -271,7 +276,12 @@ export class MockBackend implements AgentBackend {
     const template = this.options.piDefaultPrompt ? undefined : this.options.template;
     const base = template?.mode === 'replace' ? template.systemPrompt : 'Mock Pi system prompt';
     return {
-      systemPrompt: [base, template?.mode === 'append' ? template.systemPrompt : '', `cwd: ${this.state.cwd}`]
+      systemPrompt: [
+        base,
+        template?.mode === 'append' ? template.systemPrompt : '',
+        this.crossAgent ? 'Mock cross-agent tools: pi2web_*' : '',
+        `cwd: ${this.state.cwd}`
+      ]
         .filter(Boolean)
         .join('\n\n'),
       appendFiles: [],
@@ -333,6 +343,9 @@ export class MockBackend implements AgentBackend {
     return result;
   }
   abortBash() {}
+  async setCrossAgent(enabled: boolean) {
+    this.crossAgent = enabled;
+  }
   subscribe(listener: (e: AgentEvent) => void) {
     this.emitter.on('event', listener);
     return () => this.emitter.off('event', listener);
@@ -343,16 +356,23 @@ export class MockBackend implements AgentBackend {
     this.emitter.removeAllListeners();
   }
 }
-export type AgentProfile = 'default' | 'orchestrator';
 export type AgentRecord = AgentState & {
+  /** Absent for Agents outside every Workspace: standalone scheduled runs, and former orchestrators. */
   workspaceId?: string;
-  profile: AgentProfile;
+  /** Cross-agent communication: whether the model sees the `pi2web_*` tools. Can change at any time. */
+  crossAgent: boolean;
   /** System prompt snapshot. Editable only before the first conversation message; inherited by forks. */
   template?: AgentTemplateSnapshot;
   createdAt: string;
   /** Creation or the start of the last run; orders the Agent list. */
   lastActiveAt: string;
 };
+export type AgentCreateOptions = {template?: AgentTemplateSnapshot; crossAgent?: boolean};
+/** What a backend of this Agent is created with. */
+const backendOptions = ({template, crossAgent}: AgentCreateOptions): BackendOptions => ({
+  ...(template ? {template} : {}),
+  crossAgent: crossAgent === true
+});
 /** An event as server-side consumers and the overview stream receive it. */
 export type PublishedEvent = {timestamp: number; status: AgentState['status']; event: AgentEvent};
 type AgentEntry = {
@@ -387,10 +407,9 @@ export class AgentManager {
       id: string,
       cwd: string,
       sessionFile?: string,
-      profile?: AgentProfile,
       options?: BackendOptions
-    ) => AgentBackend | Promise<AgentBackend> = (id, cwd, sessionFile, profile, options) =>
-      createSdkBackend(id, cwd, sessionFile, profile, options)
+    ) => AgentBackend | Promise<AgentBackend> = (id, cwd, sessionFile, options) =>
+      createSdkBackend(id, cwd, sessionFile, options)
   ) {}
   private async resolveCwd(workspaceId: string, relativeCwd = '.') {
     const ws = this.workspaces.get(workspaceId);
@@ -409,50 +428,29 @@ export class AgentManager {
     workspaceId: string,
     relativeCwd = '.',
     sessionFile?: string,
-    profile: AgentProfile = 'default',
-    template?: AgentTemplateSnapshot
+    options: AgentCreateOptions = {}
   ) {
     const cwd = await this.resolveCwd(workspaceId, relativeCwd);
-    return this.createAt(cwd, {workspaceId, sessionFile, profile, template});
+    return this.createAt(cwd, {...options, workspaceId, sessionFile});
   }
-  /**
-   * Create a workspace-independent Agent (such as an orchestrator or a standalone scheduled run)
-   * rooted at a server-managed directory.
-   */
-  async createStandalone(
-    cwd: string,
-    options: {
-      profile?: AgentProfile;
-      sessionFile?: string;
-      template?: AgentTemplateSnapshot;
-      workspaceId?: string;
-    } = {}
-  ) {
+  /** Create a workspace-independent Agent (a standalone scheduled run) rooted at a server-managed directory. */
+  async createStandalone(cwd: string, options: AgentCreateOptions & {sessionFile?: string} = {}) {
     const actual = await this.ensureDirectory(cwd);
-    return this.createAt(actual, {
-      workspaceId: options.workspaceId,
-      sessionFile: options.sessionFile,
-      profile: options.profile ?? 'orchestrator',
-      template: options.template
-    });
+    return this.createAt(actual, options);
   }
   private async createAt(
     cwd: string,
-    options: {
-      workspaceId?: string;
-      sessionFile?: string;
-      profile: AgentProfile;
-      template?: AgentTemplateSnapshot;
-    }
+    options: AgentCreateOptions & {workspaceId?: string; sessionFile?: string}
   ) {
-    const {workspaceId, sessionFile, profile, template} = options;
+    const {workspaceId, sessionFile, template} = options,
+      crossAgent = options.crossAgent === true;
     const id = `agent-${randomUUID()}`,
-      backend = await this.factory(id, cwd, sessionFile, profile, template ? {template} : {}),
+      backend = await this.factory(id, cwd, sessionFile, backendOptions({template, crossAgent})),
       now = new Date().toISOString();
     const record: AgentRecord = {
       ...(await backend.getState()),
       ...(workspaceId ? {workspaceId} : {}),
-      profile,
+      crossAgent,
       ...(template ? {template: {...template}} : {}),
       createdAt: now,
       lastActiveAt: now
@@ -465,10 +463,10 @@ export class AgentManager {
     const cwd = await this.resolveCwd(workspaceId, relativeCwd);
     return this.capabilityPreviewAt(cwd);
   }
-  /** Disposable model catalog for a server-managed directory (e.g. orchestrator without a Workspace). */
-  async capabilityPreviewAt(cwd: string, profile: AgentProfile = 'default') {
+  /** Disposable model catalog for any directory, such as an Agent's own cwd outside every Workspace. */
+  async capabilityPreviewAt(cwd: string) {
     const actual = await this.ensureDirectory(cwd),
-      backend = await this.factory(`preview-${randomUUID()}`, actual, undefined, profile);
+      backend = await this.factory(`preview-${randomUUID()}`, actual);
     try {
       return await backend.getCapabilities();
     } finally {
@@ -481,11 +479,11 @@ export class AgentManager {
    */
   async systemPromptPreview(workspaceId: string, relativeCwd = '.', options: BackendOptions = {}) {
     const cwd = await this.resolveCwd(workspaceId, relativeCwd);
-    return this.systemPromptPreviewAt(cwd, 'default', options);
+    return this.systemPromptPreviewAt(cwd, options);
   }
-  async systemPromptPreviewAt(cwd: string, profile: AgentProfile = 'default', options: BackendOptions = {}) {
+  async systemPromptPreviewAt(cwd: string, options: BackendOptions = {}) {
     const actual = await this.ensureDirectory(cwd),
-      backend = await this.factory(`preview-${randomUUID()}`, actual, undefined, profile, options);
+      backend = await this.factory(`preview-${randomUUID()}`, actual, undefined, options);
     try {
       return {...(await backend.getSystemPrompt()), cwd: actual};
     } finally {
@@ -566,7 +564,7 @@ export class AgentManager {
         } else {
           cwd = await this.ensureDirectory(saved.cwd);
         }
-        const record = {...saved, profile: saved.profile ?? 'default', cwd, status: 'unloaded' as const};
+        const record = {...saved, crossAgent: saved.crossAgent === true, cwd, status: 'unloaded' as const};
         this.agents.set(saved.agentId, {
           record,
           writes: 0,
@@ -630,8 +628,7 @@ export class AgentManager {
           id,
           entry.record.cwd,
           entry.record.sessionFile,
-          entry.record.profile,
-          entry.record.template ? {template: entry.record.template} : {}
+          backendOptions(entry.record)
         );
         let state: AgentState;
         try {
@@ -862,12 +859,7 @@ export class AgentManager {
   ) {
     const entry = this.get(id);
     this.assertCurrent(entry);
-    if (
-      (entry.record.profile !== 'default' && entry.record.profile !== 'orchestrator') ||
-      entry.record.status === 'stopped' ||
-      entry.streaming ||
-      entry.writes
-    )
+    if (entry.record.status === 'stopped' || entry.streaming || entry.writes)
       throw Object.assign(new Error('System Prompt can only change before the first turn'), {
         code: 'SESSION_STARTED'
       });
@@ -886,8 +878,7 @@ export class AgentManager {
         id,
         entry.record.cwd,
         entry.record.sessionFile,
-        entry.record.profile,
-        template ? {template} : {}
+        backendOptions({template, crossAgent: entry.record.crossAgent})
       );
       try {
         const model = capabilities.model as {provider?: string; id?: string} | undefined;
@@ -912,6 +903,23 @@ export class AgentManager {
     } finally {
       entry.templateChanging = false;
     }
+  }
+  /**
+   * Turn cross-agent communication on or off, also while the Agent runs: the model sees the change from
+   * its next request. An unloaded Agent gets it when it loads.
+   */
+  async setCrossAgent(id: string, enabled: boolean) {
+    const entry = this.get(id);
+    this.assertCurrent(entry);
+    if (entry.templateChanging)
+      throw Object.assign(new Error('System Prompt is being changed'), {code: 'SESSION_BUSY'});
+    if (entry.record.crossAgent === enabled && !entry.loading) return {...entry.record};
+    entry.record.crossAgent = enabled;
+    // A backend that is still loading was created with the earlier value.
+    if (entry.loading) await entry.loading.catch(() => undefined);
+    await entry.backend?.setCrossAgent(entry.record.crossAgent);
+    this.publish(entry, {type: 'cross_agent_changed', enabled: entry.record.crossAgent});
+    return {...entry.record};
   }
   async capabilities(id: string) {
     return (await this.ensureLoaded(id)).getCapabilities();
@@ -969,15 +977,14 @@ export class AgentManager {
           source.record.workspaceId,
           pathRelative(ws.rootPath, source.record.cwd),
           result.sessionFile,
-          source.record.profile,
-          source.record.template
+          {template: source.record.template, crossAgent: source.record.crossAgent}
         );
         return {agent, selectedText: result.selectedText};
       }
       const agent = await this.createStandalone(source.record.cwd, {
         sessionFile: result.sessionFile,
-        profile: source.record.profile,
-        template: source.record.template
+        template: source.record.template,
+        crossAgent: source.record.crossAgent
       });
       return {agent, selectedText: result.selectedText};
     });

@@ -14,7 +14,7 @@ import {VoiceCorrectionService} from './voice-correction.js';
 import {SessionNamer} from './session-namer.js';
 import {MailNotifier, type MailNotificationSettings} from './mail-notifier.js';
 import {DraftHub} from './drafts.js';
-import {AGENT_TEMPLATES_DIR, CALLS_DIR, ORCHESTRATOR_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
+import {AGENT_TEMPLATES_DIR, CALLS_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
 import {AgentTemplateStore} from './agent-templates.js';
 import {PromptTemplateStore} from './prompt-templates.js';
 import {FollowUpAdvisor, type FollowUpSettings} from './follow-up-advisor.js';
@@ -65,7 +65,7 @@ export type ServerOptions = {
   followUpFetcher?: typeof fetch;
   voiceCorrectionApiKey?: string;
   voiceCorrectionFetcher?: typeof fetch;
-  /** Override orchestrator completion notification debounce (ms). */
+  /** Override the debounce of completion notifications to watching Agents (ms). */
   watchDebounceMs?: number;
   /** Override scheduler polling tick interval (ms). */
   schedulerTickMs?: number;
@@ -90,7 +90,6 @@ export class RemotePiServer {
   watchHub!: WatchHub;
   crossAgentService!: CrossAgentService;
   schedules!: ScheduleManager;
-  private readonly orchestratorDir: string;
   private opts: Required<Pick<ServerOptions, 'host' | 'port'>>;
   private readonly noAuth: boolean;
   private readonly allowInsecureNoAuth: boolean;
@@ -112,7 +111,6 @@ export class RemotePiServer {
     this.noAuth = options.noAuth ?? false;
     this.allowInsecureNoAuth = options.allowInsecureNoAuth ?? false;
     this.dataDir = options.dataDir ?? defaultDataDir();
-    this.orchestratorDir = path.join(this.dataDir, ORCHESTRATOR_DIR);
     this.auth = new AuthStore(this.dataDir);
     this.metadata = new MetadataStore(this.dataDir);
     this.sottoStt = new SottoSttService(this.metadata);
@@ -133,16 +131,12 @@ export class RemotePiServer {
     this.mailNotifier = options.mailNotifier;
     this.agents =
       options.agents ??
-      new AgentManager(this.workspaces, (agentId, cwd, sessionFile, profile, backendOptions) =>
-        createSdkBackend(
-          agentId,
-          cwd,
-          sessionFile,
-          profile,
-          profile === 'orchestrator'
-            ? {...backendOptions, orchestratorBridge: this.crossAgentToolBridge()}
-            : backendOptions
-        )
+      new AgentManager(this.workspaces, (agentId, cwd, sessionFile, backendOptions) =>
+        // Every Agent can turn cross-agent communication on, so every session gets the (inactive) tools.
+        createSdkBackend(agentId, cwd, sessionFile, {
+          ...backendOptions,
+          crossAgentBridge: this.crossAgentToolBridge()
+        })
       );
     this.watchHub = new WatchHub({
       agents: this.agents,
@@ -168,7 +162,6 @@ export class RemotePiServer {
       templates: this.templates,
       watchHub: this.watchHub,
       schedules: this.schedules,
-      orchestratorDir: this.orchestratorDir,
       followUp: this.followUp,
       ensureSessionIndex: (workspace, cwd, force) => this.ensureSessionIndex(workspace, cwd, force),
       indexAgentSession: agentId => this.indexAgentSession(agentId),
@@ -320,7 +313,7 @@ export class RemotePiServer {
       console.error(`Unable to record prompt history: ${(error as Error).message}`);
     }
   }
-  /** Every way an Agent is archived (Web UI, orchestrator, scheduler) ends what refers to it. */
+  /** Every way an Agent is archived (Web UI, another Agent, scheduler) ends what refers to it. */
   private agentRemoved(agentId: string) {
     this.watchHub.handleAgentRemoved(agentId);
     this.unseen.forget(agentId);
@@ -333,11 +326,11 @@ export class RemotePiServer {
     this.sessionNamer?.recordUserPrompt(agentId, message);
     return (await this.agents.submitCommand(agentId, 'prompt', message)) ?? 'handled';
   }
-  /** In-process bridge for `profile=orchestrator` Agents. Reuses server services directly without HTTP/tokens. */
+  /** In-process bridge behind every Agent's cross-agent tools. Reuses server services directly without HTTP/tokens. */
   crossAgentToolBridge(): CrossAgentToolBridge {
     return {
       listWorkspaces: () => this.crossAgentService.listWorkspaces(),
-      listModels: input => this.crossAgentService.listModels(input),
+      listModels: (callerId, input) => this.crossAgentService.listModels(callerId, input),
       listTemplates: () => this.crossAgentService.listTemplates(),
       listAgents: (callerId, filter) => this.crossAgentService.listAgents(callerId, filter),
       searchSessions: (callerId, input) => this.crossAgentService.searchSessions(callerId, input),
@@ -725,7 +718,6 @@ export class RemotePiServer {
           {
             agents: this.agents,
             templates: this.templates,
-            orchestratorDir: this.orchestratorDir,
             body: () => readJsonBody(req)
           },
           req,
@@ -754,8 +746,8 @@ export class RemotePiServer {
         templates: this.templates,
         metadata: this.metadata,
         workspaces: this.workspaces,
-        orchestratorDir: this.orchestratorDir,
         onAgentRemoved: (agentId: string) => this.agentRemoved(agentId),
+        onCrossAgentDisabled: (agentId: string) => void this.watchHub.unwatch(agentId),
         voice: this.voice,
         sottoStt: this.sottoStt,
         sessionNamer: this.sessionNamer,

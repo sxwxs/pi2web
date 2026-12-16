@@ -203,9 +203,18 @@ pi2web \
 
 Agent 一轮运行正常结束或出错后，如果还没有任何设备打开过这个 Session，侧栏 Session 列表上方的「待查看」就列出它，附最终回复的开头；会话卡片上有蓝点，`n` / `N` 也会跳到它。点一下打开 Session。
 
-- 在任意设备上打开这个 Session、对话内容显示出来（选中且页面可见，手机上要进入对话视图；还在加载、加载失败或重连后尚未刷新都不算）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive（包括总控或定时任务归档）也会清除。「全部已读」清空当前列出的项。
+- 在任意设备上打开这个 Session、对话内容显示出来（选中且页面可见，手机上要进入对话视图；还在加载、加载失败或重连后尚未刷新都不算）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive（包括其他 Agent 或定时任务归档）也会清除。「全部已读」清空当前列出的项。
 - 保存在 Backend 的 SQLite（`unseen_results`），服务重启后、手机和电脑之间都一致。定时任务的运行不计入。
 - WebSocket：`result_unseen`（随 `agent_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`，带上所显示结果的 `settledAt`，只清除这一条：消息在路上耽搁时（例如手机短暂断网）新完成的结果不会被一起清掉。
+
+## 跨 Agent 通信
+
+任何 Agent 都可以开启「跨 Agent 通信」：新建时勾选，或随时在 Session 右键菜单中开启 / 关闭，卡片上显示「跨 Agent」标签。开启后它的模型能看到 `pi2web_*` 工具：列出 Workspace、模型和 Agent，搜索、阅读其他 Session，在 Workspace 中新建 code agent、给 Agent 发消息、控制它（改名、换模型、暂停、中止、停止、Archive），等待它完成，以及管理定时任务。
+
+- **运行中也能切换**：Pi 在下一次模型请求前向模型声明工具的变化，所以正在运行的 Agent 从下一步起就能用（或不再能用）。卸载中的 Agent 在下次加载时生效。工具的用法说明随工具一起进出 System Prompt（`replace` 模板没有 Pi 的规则段，只剩工具自身的说明）。
+- **完成通知**：发消息或新建 Agent 时可以要求完成后通知；同一 `notifyGroup` 的并行 Agent 全部结束后只唤醒一次，结果以 `[pi2web completion notification]` 推进对话。关闭跨 Agent 通信会取消它正在等待的通知。
+- **防止互相唤醒**：开启了跨 Agent 通信的 Agent 之间不能互相发消息、控制或等待；它新建的 Agent 都不开启。
+- 以前的「总控 Agent」升级后就是开启了跨 Agent 通信的 Agent（仍在原来的目录，不属于任何 Workspace）；推送给总控的定时任务改为推送给同一个 Agent。
 
 ## Agent 来电（语音汇报，实验性）
 
@@ -392,11 +401,12 @@ pi2web --revoke-voice-token     # 停用
 - `GET/POST /api/v1/workspaces`
 - `GET /api/v1/workspaces/:id/tree|file|stat`
 - `GET /api/v1/sessions`
-- `GET/POST /api/v1/agents`（创建时可带 `profile`：`default`（默认）或 `orchestrator`）
+- `GET/POST /api/v1/agents`（创建时可带 `crossAgent: true` 开启跨 Agent 通信）
+- `POST /api/v1/agents/:id/cross-agent`：`{enabled}` 开启 / 关闭跨 Agent 通信，运行中也可以（从下一次模型请求起生效）
 - `GET/DELETE /api/v1/agents/:id`
 - `POST /api/v1/agents` 可带 `templateId` 选择 Agent 模板；`GET /api/v1/agents/:id/system-prompt` 返回该 Agent 当前生效的 System Prompt、模板快照及来源文件。
 - `GET/PUT /api/v1/system-prompt`：读取 / 写入 Pi 全局 `~/.pi/agent/SYSTEM.md`、`APPEND_SYSTEM.md`（`{kind: "system"|"append", content}`，空内容即删除文件）。
-- `GET /api/v1/system-prompt/preview?workspaceId=&relativeCwd=&templateId=&source=pi-default`：生成指定 cwd 下的有效 System Prompt；`source=pi-default` 忽略 SYSTEM.md / APPEND_SYSTEM.md，显示 Pi 内置 Prompt。
+- `GET /api/v1/system-prompt/preview?workspaceId=&relativeCwd=&templateId=&source=pi-default&crossAgent=true`：生成指定 cwd 下的有效 System Prompt（`crossAgent=true` 包含跨 Agent 工具）；`source=pi-default` 忽略 SYSTEM.md / APPEND_SYSTEM.md，显示 Pi 内置 Prompt。
 - `GET /api/v1/agent-templates`、`GET/PUT/DELETE /api/v1/agent-templates/:id`：管理 Agent 模板文件。
 - `GET/POST /api/v1/terminals`
 - `GET/DELETE /api/v1/terminals/:id`

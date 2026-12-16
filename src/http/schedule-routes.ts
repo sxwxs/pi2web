@@ -10,7 +10,7 @@ export type ScheduleRouteContext = {
 };
 
 /**
- * REST routes for scheduled Agent tasks and orchestrator completion watches:
+ * REST routes for scheduled Agent tasks and the completion watches of Agents:
  * - `GET/POST /api/v1/schedules`
  * - `GET/PUT/DELETE /api/v1/schedules/:id`
  * - `POST /api/v1/schedules/:id/run`

@@ -27,7 +27,7 @@ export type AgentSocketContext = {
   clients: Set<WebSocket>;
 };
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /**
  * Events every client sees for every Agent: what it is doing, not what it produced.
@@ -43,6 +43,7 @@ const OVERVIEW_EVENTS = new Set([
   'session_info_changed',
   'agent_unloaded',
   'agent_loaded',
+  'cross_agent_changed',
   'auto_retry_start',
   'auto_retry_end',
   'summarization_retry_scheduled',
@@ -163,7 +164,7 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
       send({type: 'call_event', callId: change.callId, event: change.event});
   });
   const unsubscribeWatches = ctx.watchHub?.subscribe((agentId, watches) => {
-    if (subscriptions.has('*')) send({type: 'orchestrator_watches', agentId, watches});
+    if (subscriptions.has('*')) send({type: 'agent_watches', agentId, watches});
   });
   const unsubscribeSchedules = ctx.schedules?.subscribe(event => {
     if (subscriptions.has('*')) send({type: 'schedule_event', event});
@@ -230,7 +231,7 @@ export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
           // `replay`: calls that were already waiting, which a client should not announce again.
           if (ctx.calls) send({type: 'call_queue', calls: ctx.calls.views(socketId), replay: true});
           for (const [agentId, watches] of ctx.watchHub?.all() ?? [])
-            if (known.has(agentId)) send({type: 'orchestrator_watches', agentId, watches});
+            if (known.has(agentId)) send({type: 'agent_watches', agentId, watches});
           subscriptions.set(
             '*',
             ctx.agents.subscribeAll((agentId, e) => {

@@ -172,7 +172,7 @@ describe('HTTP server', () => {
     ).data;
     expect(agent.sessionName).toBe('Auto-named Agent');
     expect((await (await fetch(base + '/api/v1/system/status', {headers})).json()).data.protocolVersion).toBe(
-      2
+      3
     );
     expect(
       (await (await fetch(base + `/api/v1/workspaces/${workspace.id}/stat?path=a.txt`, {headers})).json())
@@ -283,7 +283,7 @@ describe('HTTP server', () => {
         .then(() => messages.find(predicate));
     ws.send(JSON.stringify({type: 'subscribe_all'}));
     const subscribed = await waitFor(m => m.type === 'subscribed_all');
-    expect(subscribed).toMatchObject({protocolVersion: 2, serverTime: expect.any(Number)});
+    expect(subscribed).toMatchObject({protocolVersion: 3, serverTime: expect.any(Number)});
     expect(
       messages
         .filter(m => m.type === 'agent_state')

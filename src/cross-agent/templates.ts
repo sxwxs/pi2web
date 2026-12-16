@@ -2,13 +2,13 @@ import type {AgentTemplateInput} from '../agent-templates.js';
 
 /**
  * Built-in starter Agent templates seeded only when not already present on disk (never overwriting
- * user edits). Putting multi-model code review here lets the orchestrator run a disciplined
- * blind-review -> deduplicate/verify -> optional fix/recheck workflow without a separate UI page.
+ * user edits). Putting multi-model code review here lets an Agent with cross-agent communication run a
+ * disciplined blind-review -> deduplicate/verify -> optional fix/recheck workflow without a separate UI page.
  */
 export const STARTER_AGENT_TEMPLATES: Record<string, AgentTemplateInput> = {
   'multi-agent-review': {
     name: '多 Agent 代码评审',
-    description: '由顶层 Agent 组织多模型并行盲审、去重验证并输出评审结论（可配合顶层 Agent 使用）',
+    description: '组织多模型并行盲审、去重验证并输出评审结论（需开启跨 Agent 通信）',
     mode: 'append',
     systemPrompt: `你是一个负责组织「多模型并行代码评审」的编排者。请严格遵循以下流程，以确保评审独立、准确且不误改工作区：
 

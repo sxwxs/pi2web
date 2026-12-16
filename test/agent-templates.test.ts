@@ -71,7 +71,7 @@ describe('system prompt and template API', () => {
   });
   const boot = async (dataDir: string) => {
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd, session, _profile, options) => {
+      agents = new AgentManager(workspaces, (id, cwd, session, options) => {
         // Persist mock conversation messages too: restarting must not turn a used Agent into an empty one.
         const sessionFile = session ?? path.join(dataDir, `${id}.jsonl`);
         return new (class extends MockBackend {
@@ -282,12 +282,12 @@ describe('system prompt and template API', () => {
     const workspaces = new WorkspaceStore();
     const agents = new AgentManager(
       workspaces,
-      (id, cwd, session, _profile, options) => new MockBackend(id, cwd, session, options)
+      (id, cwd, session, options) => new MockBackend(id, cwd, session, options)
     );
     await workspaces.add('w', root);
     const workspace = workspaces.list()[0];
     const template = {id: 't', name: 'T', mode: 'append' as const, systemPrompt: 'Extra rules.'};
-    const source = await agents.create(workspace.id, '.', undefined, 'default', template);
+    const source = await agents.create(workspace.id, '.', undefined, {template});
     (agents.get(source.agentId).backend as any).fork = async () => ({
       sessionFile: path.join(dataDir, 'f.jsonl')
     });
@@ -322,8 +322,8 @@ describe('SDK backend system prompt', () => {
     process.env.PI_CODING_AGENT_DIR = agentDir;
     await mkdir(agentDir, {recursive: true});
     await writeFile(path.join(agentDir, 'APPEND_SYSTEM.md'), 'GLOBAL-APPEND-MARKER');
-    const promptOf = async (options: Parameters<typeof createSdkBackend>[4]) => {
-      const backend = await createSdkBackend('t', cwd, undefined, 'default', options).catch((error: any) =>
+    const promptOf = async (options: Parameters<typeof createSdkBackend>[3]) => {
+      const backend = await createSdkBackend('t', cwd, undefined, options).catch((error: any) =>
         error.code === 'PI_MODEL_UNAVAILABLE' ? undefined : Promise.reject(error)
       );
       if (!backend) return undefined;

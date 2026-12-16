@@ -28,6 +28,7 @@ const previewSource = source.slice(
 class Element {
   className = '';
   value = '';
+  checked = false;
   open = false;
   disabled = false;
   textContent = '';
@@ -65,6 +66,7 @@ async function setup(
     catalog?: unknown;
     modelRefresh?: Promise<unknown>;
     onModal?: (dialog: Element, input: Element, submit: Element) => Promise<void>;
+    templates?: {templates: object[]; builtIn?: object[]};
     /** Open the dialog from a Session's context menu instead of the New Agent button. */
     beside?: {item: object; backends: object[]};
   } = {}
@@ -75,23 +77,32 @@ async function setup(
   let modelCalls = 0;
   const pending: Array<{url: string; response: ReturnType<typeof deferred<{systemPrompt: string}>>}> = [];
   let input!: Element, template!: Element;
-  let created: unknown, modalOptions: unknown;
+  let created: unknown, modalOptions: unknown, templateChoicesShown: object[] | undefined;
   const context = {
     state: {workspace: {id: 'ws', backendId: 'backend'}, treePath: '.'},
     $: (id: string) => (id === 'modalOk' ? submit : dialog),
-    document: {createElement: () => new Element()},
+    document: {createElement: () => new Element(), createTextNode: (text: string) => text},
+    el: (_tag: string, props: object = {}, ...children: Element[]) => {
+      const node = Object.assign(new Element(), props);
+      node.append(...children);
+      return node;
+    },
     field: (_body: Element, _label: string, value: string) => {
       input = new Element();
       input.value = value;
       return input;
     },
-    templateSelect: () => (template = new Element()),
+    templateSelect: (_body: Element, choices: object[]) => {
+      templateChoicesShown = choices;
+      return (template = new Element());
+    },
     promptSourcesText: () => 'preview',
     toast: vi.fn(),
     URLSearchParams,
     requestBackend: (backend: string, url: string) => {
       requests.push({backend, url});
-      if (url === '/api/v1/agent-templates') return Promise.resolve({templates: []});
+      if (url.startsWith('/api/v1/agent-templates'))
+        return Promise.resolve(options.templates || {templates: []});
       if (url.startsWith('/api/v1/agents/models?'))
         return ++modelCalls === 1
           ? Promise.resolve(options.catalog || {models: []})
@@ -133,9 +144,12 @@ async function setup(
   await (options.beside ? createAgentBeside(options.beside.item) : createAgent());
   const box = dialog.children.find(child => child.className === 'prompt-preview')!;
   const modelSelect = dialog.children.find(child => child.textContent === '模型')?.children[0];
+  const crossAgent = dialog.children.find(child => child.className === 'toggle-row')?.children[0];
   return {
     input,
     template,
+    templateChoices: templateChoicesShown,
+    crossAgent,
     box,
     pending,
     modelSelect,
@@ -274,7 +288,7 @@ describe("new Terminal in a Session's directory", () => {
     expect(harness.toast).toHaveBeenCalledWith('这个目录不在已连接 Backend 的任何 Workspace 中');
   });
 
-  it('hides both same-directory items for orchestrator Agents, and shows them for regular Sessions and Terminals', () => {
+  it('hides both same-directory items for Agents outside every Workspace, and shows them for other Sessions and Terminals', () => {
     const nodes: Record<string, any> = {};
     const getNode = (id: string) =>
       (nodes[id] ??= {
@@ -293,17 +307,43 @@ describe("new Terminal in a Session's directory", () => {
     });
     const event = {preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 20, clientY: 20};
 
-    showItemContextMenu(event, 'agent', {agentId: 'a1', profile: 'default', status: 'idle'});
+    showItemContextMenu(event, 'agent', {agentId: 'a1', workspaceId: 'w1', status: 'idle'});
     expect(getNode('menuNewAgentHere').hidden).toBe(false);
     expect(getNode('menuNewTerminalHere').hidden).toBe(false);
 
-    showItemContextMenu(event, 'agent', {agentId: 'o1', profile: 'orchestrator', status: 'idle'});
+    showItemContextMenu(event, 'agent', {agentId: 's1', status: 'idle'});
     expect(getNode('menuNewAgentHere').hidden).toBe(true);
     expect(getNode('menuNewTerminalHere').hidden).toBe(true);
 
     showItemContextMenu(event, 'terminal', {terminalId: 't1', status: 'running'});
     expect(getNode('menuNewAgentHere').hidden).toBe(false);
     expect(getNode('menuNewTerminalHere').hidden).toBe(false);
+    expect(getNode('menuCrossAgent').hidden).toBe(true);
+  });
+
+  it('offers to turn cross-agent communication on or off, also while the Agent runs', () => {
+    const nodes: Record<string, any> = {};
+    const getNode = (id: string) =>
+      (nodes[id] ??= {
+        hidden: false,
+        disabled: false,
+        title: '',
+        style: {},
+        offsetWidth: 100,
+        offsetHeight: 100
+      });
+    const {showItemContextMenu} = runInNewContext(`${menuSource}\n({showItemContextMenu})`, {
+      $: getNode,
+      innerWidth: 1200,
+      innerHeight: 800,
+      sessionKeyboard: {getBinding: () => null, getBindings: () => []}
+    });
+    const event = {preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 20, clientY: 20};
+    showItemContextMenu(event, 'agent', {agentId: 'a1', workspaceId: 'w1', status: 'streaming'});
+    expect(getNode('menuCrossAgent')).toMatchObject({hidden: false, textContent: '开启跨 Agent 通信'});
+    expect(getNode('menuCrossAgent').disabled).toBe(false);
+    showItemContextMenu(event, 'agent', {agentId: 'a1', workspaceId: 'w1', status: 'idle', crossAgent: true});
+    expect(getNode('menuCrossAgent').textContent).toBe('关闭跨 Agent 通信');
   });
 });
 
@@ -364,6 +404,44 @@ describe('create-Agent model selection', () => {
     });
     expect(ui.toast).toHaveBeenCalledWith(expect.stringContaining('所选模型在新工作路径不可用'));
     expect(ui.created).not.toHaveProperty('model');
+  });
+
+  it('creates with cross-agent communication when it is checked, and previews the prompt with it', async () => {
+    const ui = await setup({
+      submit: true,
+      onModal: async dialog => {
+        const row = dialog.children.find(child => child.className === 'toggle-row')!;
+        row.children[0].checked = true;
+        row.children[0].onchange!();
+      }
+    });
+    expect(ui.created).toMatchObject({crossAgent: true});
+    ui.box.open = true;
+    ui.box.fire('toggle');
+    expect(new URLSearchParams(ui.pending[0].url.split('?')[1]).get('crossAgent')).toBe('true');
+  });
+
+  it('creates without cross-agent communication by default', async () => {
+    const ui = await setup({submit: true});
+    expect(ui.crossAgent?.checked).toBe(false);
+    expect(ui.created).not.toHaveProperty('crossAgent');
+  });
+
+  it('offers the built-in templates the backend does not override', async () => {
+    const ui = await setup({
+      templates: {
+        templates: [{id: 'mine'}, {id: 'review', name: 'my review'}],
+        builtIn: [
+          {id: 'review', builtIn: true},
+          {id: 'other', builtIn: true}
+        ]
+      }
+    });
+    expect(ui.templateChoices).toEqual([
+      {id: 'other', builtIn: true},
+      {id: 'mine'},
+      {id: 'review', name: 'my review'}
+    ]);
   });
 
   it('allows the Pi default when no model catalog is available', async () => {

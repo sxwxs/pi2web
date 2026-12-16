@@ -84,12 +84,14 @@ describe('schedule expression parser', () => {
 });
 
 describe('scheduled agents', () => {
-  it('runs a fresh-context agent, archives outputs to runs/ and latest.md, notifies orchestrator, and archives transient agent', async () => {
+  it('runs a fresh-context agent, archives outputs to runs/ and latest.md, notifies an agent, and archives transient agent', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'pi2web-sched-'));
     const dataDir = path.join(root, 'data');
+    const wsDir = path.join(root, 'ws');
+    await mkdir(wsDir, {recursive: true});
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
-    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, _profile, opts) => {
+    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, opts) => {
       const backend = new TrackingBackend(id, cwd, sessionFile, opts);
       backends.set(id, backend);
       return backend;
@@ -120,17 +122,26 @@ describe('scheduled agents', () => {
       return {status: res.status, ...(await res.json())};
     };
 
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator', sessionName: 'HQ'})).data;
-
-    // Create a standalone scheduled task notifying the orchestrator.
-    const created = await call('POST', '/api/v1/schedules', {
+    const workspace = (await call('POST', '/api/v1/workspaces', {label: 'ws', rootPath: wsDir})).data;
+    const plain = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
+    const orch = (
+      await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true, sessionName: 'HQ'})
+    ).data;
+    const schedule = {
       name: 'Inbox Check',
       scheduleKind: 'interval',
       scheduleExpr: '30m',
       prompt: 'Check inbox for urgent items',
-      notifyMode: 'orchestrator',
-      notifyOrchestratorId: orch.agentId
-    });
+      notifyMode: 'agent'
+    };
+
+    // Results go only to an agent with cross-agent communication on.
+    const refused = await call('POST', '/api/v1/schedules', {...schedule, notifyAgentId: plain.agentId});
+    expect(refused.status).toBe(400);
+    expect(refused.error.message).toMatch(/cross-agent communication/);
+
+    // Create a standalone scheduled task notifying that agent.
+    const created = await call('POST', '/api/v1/schedules', {...schedule, notifyAgentId: orch.agentId});
     expect(created.status).toBe(201);
     const task = created.data;
     expect(task.historyDir).toContain(task.id);
@@ -141,7 +152,7 @@ describe('scheduled agents', () => {
     expect(runRes.status).toBe(200);
     const run = runRes.data;
 
-    // Wait for completion, archive of output files, archive of transient agent, and notification to orchestrator.
+    // Wait for completion, archive of output files, archive of transient agent, and notification to the agent.
     await vi.waitFor(async () => {
       const list = (await call('GET', `/api/v1/schedules/${task.id}/runs`)).data.runs;
       expect(list[0].status).toBe('completed');
@@ -159,7 +170,7 @@ describe('scheduled agents', () => {
       expect(server.agents.list().some(a => a.agentId === run.agentId)).toBe(false);
     });
 
-    // Orchestrator received the scheduled task result.
+    // The agent received the scheduled task result.
     const orchBackend = backends.get(orch.agentId)!;
     await vi.waitFor(() => expect(orchBackend.prompts).toHaveLength(1));
     expect(orchBackend.prompts[0]).toContain('[pi2web scheduled task result]');
@@ -177,7 +188,7 @@ describe('scheduled agents', () => {
     expect(existsSync(latestPath)).toBe(true);
   });
 
-  it('migrates legacy agents table with NOT NULL workspace_id so orchestrators can be saved', async () => {
+  it('migrates legacy agents table with NOT NULL workspace_id so workspace-less agents can be saved', async () => {
     const Database = (await import('better-sqlite3')).default;
     const {MetadataStore} = await import('../src/metadata-store.js');
     const dir = await mkdtemp(path.join(tmpdir(), 'pi2web-mig-'));
@@ -196,6 +207,7 @@ describe('scheduled agents', () => {
       );
       INSERT INTO workspaces VALUES('w1', 'W1', '/tmp/w1', 1000);
       INSERT INTO agents VALUES('a1', 'w1', 's1', NULL, 'Old', '/tmp/w1', 'idle', 'default', NULL, 1000, 2000, NULL);
+      INSERT INTO agents VALUES('o1', 'w1', 's2', NULL, 'Boss', '/tmp/w1', 'idle', 'orchestrator', NULL, 1000, 1500, NULL);
     `);
     legacy.close();
 
@@ -208,17 +220,53 @@ describe('scheduled agents', () => {
         sessionName: 'Global',
         cwd: dir,
         status: 'idle',
-        profile: 'orchestrator',
+        crossAgent: true,
         createdAt: '2026-01-01T00:00:00.000Z',
         lastActiveAt: '2026-01-02T00:00:00.000Z'
       });
       const all = store.listAgents();
-      expect(all.map(a => a.agentId)).toEqual(['orch-1', 'a1']);
+      expect(all.map(a => a.agentId)).toEqual(['orch-1', 'a1', 'o1']);
+      expect(all.find(a => a.agentId === 'orch-1')).toMatchObject({crossAgent: true});
       expect(all.find(a => a.agentId === 'orch-1')?.workspaceId).toBeUndefined();
-      expect(all.find(a => a.agentId === 'a1')?.workspaceId).toBe('w1');
+      expect(all.find(a => a.agentId === 'a1')).toMatchObject({workspaceId: 'w1', crossAgent: false});
+      // A former orchestrator keeps its tools.
+      expect(all.find(a => a.agentId === 'o1')).toMatchObject({crossAgent: true});
     } finally {
       store.close();
     }
+  });
+
+  it('keeps sending the results of tasks that notified an orchestrator to the same agent', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'pi2web-sched-mig-'));
+    cleanups.push(async () => rm(dataDir, {recursive: true, force: true}));
+    const legacy = new Database(path.join(dataDir, 'pi2web.db'));
+    legacy.exec(`
+      CREATE TABLE scheduled_tasks (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        schedule_kind TEXT NOT NULL, schedule_expr TEXT NOT NULL, prompt TEXT NOT NULL,
+        workspace_id TEXT, relative_cwd TEXT, model_json TEXT, thinking_level TEXT, template_id TEXT,
+        timeout_seconds INTEGER NOT NULL DEFAULT 1800,
+        notify_mode TEXT NOT NULL DEFAULT 'none', notify_orchestrator_id TEXT,
+        next_run_at INTEGER, last_run_at INTEGER, last_run_status TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      INSERT INTO scheduled_tasks(id,name,enabled,schedule_kind,schedule_expr,prompt,notify_mode,notify_orchestrator_id,created_at,updated_at)
+        VALUES('t1','Report',0,'interval','1h','hi','orchestrator','agent-boss',1000,1000);
+    `);
+    legacy.close();
+    const server = new RemotePiServer({
+      port: 0,
+      dataDir,
+      workspaces: new WorkspaceStore(),
+      agents: new AgentManager(new WorkspaceStore(), (id, cwd) => new MockBackend(id, cwd)),
+      schedulerTickMs: 60_000
+    });
+    cleanups.push(async () => server.stop());
+    await server.start();
+    expect(server.schedules.listTasks()).toMatchObject([
+      {id: 't1', notifyMode: 'agent', notifyAgentId: 'agent-boss'}
+    ]);
   });
 
   it('aborts timed-out scheduled runs, records timed_out status, alerts WS/mail directly, and supports clearing workspace + stopping mid-run', async () => {
@@ -240,7 +288,7 @@ describe('scheduled agents', () => {
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
     let holdNext = false;
-    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, _profile, opts) => {
+    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, opts) => {
       const backend = new TrackingBackend(id, cwd, sessionFile, opts);
       if (holdNext) {
         backend.holdNextTurn();
@@ -359,7 +407,7 @@ describe('scheduled agents', () => {
     await new Promise(r => setTimeout(r, 80));
     expect(sentMails.length).toBe(mailCountBefore);
 
-    // 4. Validation: reject past one-shot timestamp and invalid orchestrator recipient.
+    // 4. Validation: reject past one-shot timestamp and an unknown recipient.
     const pastOnce = await call('POST', '/api/v1/schedules', {
       name: 'Past',
       scheduleKind: 'once',
@@ -368,15 +416,15 @@ describe('scheduled agents', () => {
     });
     expect(pastOnce.status).toBe(400);
 
-    const badOrch = await call('POST', '/api/v1/schedules', {
+    const badRecipient = await call('POST', '/api/v1/schedules', {
       name: 'Bad Recipient',
       scheduleKind: 'interval',
       scheduleExpr: '10m',
       prompt: 'hi',
-      notifyMode: 'orchestrator',
-      notifyOrchestratorId: 'nonexistent-agent'
+      notifyMode: 'agent',
+      notifyAgentId: 'nonexistent-agent'
     });
-    expect(badOrch.status).toBe(404);
+    expect(badRecipient.status).toBe(404);
 
     // 5. Built-in templates (like multi-agent-review) are accepted by schedule validation.
     const withBuiltIn = await call('POST', '/api/v1/schedules', {

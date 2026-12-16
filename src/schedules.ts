@@ -21,7 +21,7 @@ import {assistantText, clipSummaryField} from './voice.js';
  * - `memory.md`: optional persistent scratchpad that the task prompt can read/update across runs
  */
 export type ScheduleKind = 'cron' | 'interval' | 'once';
-export type ScheduleNotifyMode = 'none' | 'mail' | 'orchestrator';
+export type ScheduleNotifyMode = 'none' | 'mail' | 'agent';
 export type ScheduleRunStatus = 'running' | 'completed' | 'error' | 'aborted' | 'timed_out' | 'skipped';
 
 export const DEFAULT_SCHEDULE_TIMEOUT_SECONDS = 1800;
@@ -44,7 +44,7 @@ export type ScheduledTask = {
   /** Per-run timeout in seconds; 0 disables timeout protection. Default 1800 (30 min). */
   timeoutSeconds: number;
   notifyMode: ScheduleNotifyMode;
-  notifyOrchestratorId?: string;
+  notifyAgentId?: string;
   historyDir: string;
   nextRunAt?: string;
   lastRunAt?: string;
@@ -80,7 +80,7 @@ export type ScheduleTaskInput = {
   templateId?: string | null;
   timeoutSeconds?: number;
   notifyMode?: ScheduleNotifyMode;
-  notifyOrchestratorId?: string | null;
+  notifyAgentId?: string | null;
 };
 
 export type ScheduleEvent = {
@@ -306,7 +306,7 @@ export class ScheduleManager {
         template_id TEXT,
         timeout_seconds INTEGER NOT NULL DEFAULT ${DEFAULT_SCHEDULE_TIMEOUT_SECONDS},
         notify_mode TEXT NOT NULL DEFAULT 'none',
-        notify_orchestrator_id TEXT,
+        notify_agent_id TEXT,
         next_run_at INTEGER,
         last_run_at INTEGER,
         last_run_status TEXT,
@@ -332,6 +332,11 @@ export class ScheduleManager {
     `);
     // Additive migration for timeout_seconds.
     const taskCols = this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as {name: string}[];
+    // Results that went to an orchestrator now go to an Agent with cross-agent communication on,
+    // which every former orchestrator is.
+    if (taskCols.some(col => col.name === 'notify_orchestrator_id'))
+      this.db.exec('ALTER TABLE scheduled_tasks RENAME COLUMN notify_orchestrator_id TO notify_agent_id');
+    this.db.exec("UPDATE scheduled_tasks SET notify_mode='agent' WHERE notify_mode='orchestrator'");
     if (!taskCols.some(col => col.name === 'timeout_seconds')) {
       this.db.exec(
         `ALTER TABLE scheduled_tasks ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT ${DEFAULT_SCHEDULE_TIMEOUT_SECONDS}`
@@ -428,7 +433,7 @@ export class ScheduleManager {
       .prepare(
         `INSERT INTO scheduled_tasks(
           id,name,enabled,schedule_kind,schedule_expr,prompt,workspace_id,relative_cwd,
-          model_json,thinking_level,template_id,timeout_seconds,notify_mode,notify_orchestrator_id,
+          model_json,thinking_level,template_id,timeout_seconds,notify_mode,notify_agent_id,
           next_run_at,created_at,updated_at
         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
@@ -446,7 +451,7 @@ export class ScheduleManager {
         validated.templateId ?? null,
         validated.timeoutSeconds,
         validated.notifyMode,
-        validated.notifyOrchestratorId ?? null,
+        validated.notifyAgentId ?? null,
         nextRunAt ?? null,
         now,
         now
@@ -469,8 +474,7 @@ export class ScheduleManager {
       templateId: patch.templateId !== undefined ? patch.templateId : existing.templateId,
       timeoutSeconds: patch.timeoutSeconds !== undefined ? patch.timeoutSeconds : existing.timeoutSeconds,
       notifyMode: patch.notifyMode !== undefined ? patch.notifyMode : existing.notifyMode,
-      notifyOrchestratorId:
-        patch.notifyOrchestratorId !== undefined ? patch.notifyOrchestratorId : existing.notifyOrchestratorId
+      notifyAgentId: patch.notifyAgentId !== undefined ? patch.notifyAgentId : existing.notifyAgentId
     };
     const validated = this.validateInput(merged, existing);
     const now = this.now();
@@ -487,7 +491,7 @@ export class ScheduleManager {
       .prepare(
         `UPDATE scheduled_tasks SET
           name=?, enabled=?, schedule_kind=?, schedule_expr=?, prompt=?, workspace_id=?, relative_cwd=?,
-          model_json=?, thinking_level=?, template_id=?, timeout_seconds=?, notify_mode=?, notify_orchestrator_id=?,
+          model_json=?, thinking_level=?, template_id=?, timeout_seconds=?, notify_mode=?, notify_agent_id=?,
           next_run_at=?, updated_at=?
         WHERE id=?`
       )
@@ -504,7 +508,7 @@ export class ScheduleManager {
         validated.templateId ?? null,
         validated.timeoutSeconds,
         validated.notifyMode,
-        validated.notifyOrchestratorId ?? null,
+        validated.notifyAgentId ?? null,
         nextRunAt,
         now,
         id
@@ -639,25 +643,13 @@ export class ScheduleManager {
         ? await this.options.agents.create(
             matched.workspace.id,
             path.relative(matched.workspace.rootPath, matched.cwd) || '.',
-            run.sessionFile,
-            'default'
+            run.sessionFile
           )
-        : await this.options.agents.createStandalone(sessionCwd, {
-            profile: 'default',
-            sessionFile: run.sessionFile
-          });
+        : await this.options.agents.createStandalone(sessionCwd, {sessionFile: run.sessionFile});
     } else {
       created = task.workspaceId
-        ? await this.options.agents.create(
-            task.workspaceId,
-            task.relativeCwd || '.',
-            run.sessionFile,
-            'default'
-          )
-        : await this.options.agents.createStandalone(task.historyDir, {
-            profile: 'default',
-            sessionFile: run.sessionFile
-          });
+        ? await this.options.agents.create(task.workspaceId, task.relativeCwd || '.', run.sessionFile)
+        : await this.options.agents.createStandalone(task.historyDir, {sessionFile: run.sessionFile});
     }
     const label = `[定时] ${task.name} · ${run.startedAt.slice(0, 16).replace('T', ' ')}`;
     await this.options.agents.setSessionName(created.agentId, label).catch(() => {});
@@ -679,14 +671,8 @@ export class ScheduleManager {
       mkdirSync(path.join(dir, 'runs'), {recursive: true});
       const template = task.templateId ? this.options.templates.snapshot(task.templateId) : undefined;
       agent = task.workspaceId
-        ? await this.options.agents.create(
-            task.workspaceId,
-            task.relativeCwd || '.',
-            undefined,
-            'default',
-            template
-          )
-        : await this.options.agents.createStandalone(dir, {profile: 'default', template});
+        ? await this.options.agents.create(task.workspaceId, task.relativeCwd || '.', undefined, {template})
+        : await this.options.agents.createStandalone(dir, {template});
       this.scheduledAgents.add(agent.agentId);
       if (this.closed) throw new Error('Scheduler stopped during task startup');
       if (task.model)
@@ -948,10 +934,10 @@ export class ScheduleManager {
       ].join('\n');
       await this.options.mailNotifier!.notifyDirect({subject, text: body, kind: 'schedule'});
     }
-    if (task.notifyMode === 'orchestrator' && task.notifyOrchestratorId) {
+    if (task.notifyMode === 'agent' && task.notifyAgentId) {
       try {
-        const target = this.options.agents.get(task.notifyOrchestratorId).record;
-        if (target.profile !== 'orchestrator') return;
+        const target = this.options.agents.get(task.notifyAgentId).record;
+        if (!target.crossAgent) return;
         const message = [
           '[pi2web scheduled task result]',
           `Task: ${task.name} (${task.id})`,
@@ -961,10 +947,10 @@ export class ScheduleManager {
           '',
           clipSummaryField(output.trim() || '(no text output)', 3000)
         ].join('\n');
-        await this.options.agents.submitCommand(task.notifyOrchestratorId, 'prompt', message);
+        await this.options.agents.submitCommand(task.notifyAgentId, 'prompt', message);
       } catch (notifyError) {
         this.options.log?.(
-          `Scheduled task notification to orchestrator ${task.notifyOrchestratorId} failed: ${(notifyError as Error).message}`
+          `Scheduled task notification to agent ${task.notifyAgentId} failed: ${(notifyError as Error).message}`
         );
       }
     }
@@ -1039,31 +1025,28 @@ export class ScheduleManager {
     )
       throw invalid(`timeoutSeconds must be an integer between 0 and ${MAX_SCHEDULE_TIMEOUT_SECONDS}`);
     const notifyMode: ScheduleNotifyMode = input.notifyMode ?? 'none';
-    if (!['none', 'mail', 'orchestrator'].includes(notifyMode))
-      throw invalid('notifyMode must be none, mail, or orchestrator');
-    const notifyOrchestratorId =
-      notifyMode === 'orchestrator' &&
-      typeof input.notifyOrchestratorId === 'string' &&
-      input.notifyOrchestratorId.trim()
-        ? input.notifyOrchestratorId.trim()
+    if (!['none', 'mail', 'agent'].includes(notifyMode))
+      throw invalid('notifyMode must be none, mail, or agent');
+    const notifyAgentId =
+      notifyMode === 'agent' && typeof input.notifyAgentId === 'string' && input.notifyAgentId.trim()
+        ? input.notifyAgentId.trim()
         : undefined;
-    if (notifyMode === 'orchestrator') {
-      if (!notifyOrchestratorId)
-        throw invalid('notifyOrchestratorId is required when notifyMode is orchestrator');
+    if (notifyMode === 'agent') {
+      if (!notifyAgentId) throw invalid('notifyAgentId is required when notifyMode is agent');
       // Validate recipient when enabled or changing recipient, while still allowing disabling a task
-      // whose previous orchestrator was later archived.
-      const recipientChanged = !existing || notifyOrchestratorId !== existing.notifyOrchestratorId;
+      // whose recipient was later archived.
+      const recipientChanged = !existing || notifyAgentId !== existing.notifyAgentId;
       if (enabled || recipientChanged) {
         let recipient: AgentRecord;
         try {
-          recipient = this.options.agents.get(notifyOrchestratorId).record;
+          recipient = this.options.agents.get(notifyAgentId).record;
         } catch {
-          throw Object.assign(new Error(`Orchestrator agent not found: ${notifyOrchestratorId}`), {
+          throw Object.assign(new Error(`Agent not found: ${notifyAgentId}`), {
             code: 'AGENT_NOT_FOUND'
           });
         }
-        if (recipient.profile !== 'orchestrator')
-          throw invalid(`Agent ${notifyOrchestratorId} is not an orchestrator`);
+        if (!recipient.crossAgent)
+          throw invalid(`Agent ${notifyAgentId} does not have cross-agent communication on`);
       }
     }
     return {
@@ -1079,7 +1062,7 @@ export class ScheduleManager {
       templateId,
       timeoutSeconds,
       notifyMode,
-      notifyOrchestratorId
+      notifyAgentId
     };
   }
 
@@ -1107,7 +1090,7 @@ export class ScheduleManager {
           ? DEFAULT_SCHEDULE_TIMEOUT_SECONDS
           : Number(row.timeout_seconds),
       notifyMode: row.notify_mode ?? 'none',
-      ...(row.notify_orchestrator_id ? {notifyOrchestratorId: row.notify_orchestrator_id} : {}),
+      ...(row.notify_agent_id ? {notifyAgentId: row.notify_agent_id} : {}),
       historyDir: this.historyDir(row.id),
       nextRunAt: iso(row.next_run_at),
       lastRunAt: iso(row.last_run_at),
