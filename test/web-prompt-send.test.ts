@@ -51,7 +51,7 @@ function setup() {
     close() {}
   }
   const backend = {id: 'bk', base: 'https://host', status: 'connected', token: 'token', ws: null};
-  const loadTimeline = vi.fn(),
+  const reconnectTimeline = vi.fn(),
     toast = vi.fn(),
     agentCalls = {backendGone: vi.fn()};
   const api = runInNewContext(`${composerSource}\n${socketSource}\n({connectSocket})`, {
@@ -71,7 +71,7 @@ function setup() {
     WebSocket: Socket,
     clearTimeout,
     updateHeaderStatus: vi.fn(),
-    loadTimeline,
+    reconnectTimeline,
     sendFocus: vi.fn(),
     handleAgentEvent: vi.fn(),
     agentCalls,
@@ -87,7 +87,7 @@ function setup() {
     resolve,
     sockets,
     backend,
-    loadTimeline,
+    reconnectTimeline,
     toast,
     agentCalls,
     submit: () => prompt.onsubmit({preventDefault: vi.fn()}),
@@ -142,8 +142,8 @@ describe('prompt send acknowledgement', () => {
     ui.connectSocket(ui.backend);
     ui.sockets[0].onopen();
     expect(ui.sockets[0].sent).toEqual([{type: 'subscribe_all'}, {type: 'subscribe_drafts'}]);
-    // A reconnect keeps the reader's scroll position.
-    expect(ui.loadTimeline).toHaveBeenCalledExactlyOnceWith(ui.state.agent, false);
+    // The viewed Agent is reloaded (see web-timeline.test.ts for what a reconnect keeps).
+    expect(ui.reconnectTimeline).toHaveBeenCalledExactlyOnceWith(ui.state.agent);
     await ui.submit();
     expect(ui.postAgent).toHaveBeenCalledOnce();
   });

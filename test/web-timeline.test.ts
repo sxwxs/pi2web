@@ -160,7 +160,7 @@ function setup(olderPages: any[] = []) {
     showUncertainSend = vi.fn(),
     markViewedSeen = vi.fn();
   const api = runInNewContext(
-    `${timelineSource}\n({loadTimeline, handleDetail, addCard, refreshToolCards, followLatest, onMessagesScroll, onMessagesResize})`,
+    `${timelineSource}\n({loadTimeline, reconnectTimeline, handleDetail, addCard, refreshToolCards, followLatest, onMessagesScroll, onMessagesResize})`,
     {
       state,
       $: (id: string) => (id === 'jumpToLatest' ? jump : messages),
@@ -624,6 +624,33 @@ describe('opening a Session at its last message', () => {
     });
     expect(ui.card('e5.1').open).toBe(true);
     expect(ui.card('e5.0').open).toBe(false);
+  });
+
+  it('still reveals a Session opened before its socket connected, as when the page loads', () => {
+    const ui = tall(1200);
+    ui.sendFocus.mockReturnValue(false);
+    ui.loadTimeline(ui.state.agent);
+    expect(ui.messages.textContent).toBe('等待连接 backend…');
+    ui.sendFocus.mockReturnValue(true);
+    ui.reconnectTimeline(ui.state.agent);
+    expect(ui.sendFocus).toHaveBeenLastCalledWith(true);
+    ui.detail({
+      type: 'focus_state',
+      page: {items: [user, reply], total: 2, start: 0, hasMore: false},
+      live: null
+    });
+    expect(ui.messages.scrollTop).toBe(1192);
+    // Once open, a reconnect reloads it and the reader keeps their place.
+    ui.messages.scrollTop = 300;
+    ui.onMessagesScroll();
+    ui.reconnectTimeline(ui.state.agent);
+    expect(ui.messages.scrollTop).toBe(300);
+    ui.detail({
+      type: 'focus_state',
+      page: {items: [user, reply], total: 2, start: 0, hasMore: false},
+      live: null
+    });
+    expect(ui.messages.scrollTop).toBe(300);
   });
 
   it('follows the output of a running Agent instead', () => {

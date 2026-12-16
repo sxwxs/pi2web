@@ -2617,6 +2617,12 @@
     for (const text of state.uncertainSends.get(agent.agentId) || []) showUncertainSend(agent.agentId, text);
     if (cached && jumpToLatest) revealLastMessage(timeline);
   }
+  /** The socket (re)connected: reload what may have changed while it was down. */
+  function reconnectTimeline(agent) {
+    // An Agent opened while disconnected is still waiting for its first snapshot: just ask for it.
+    if (state.timeline?.agentId === agent.agentId && state.timeline.reveal) sendFocus(true);
+    else loadTimeline(agent, false);
+  }
 
   // ---- The last message is shown expanded (user and assistant bodies always come with the timeline).
   // Opening a Session shows it from where it starts, so what was said last is read from its beginning,
@@ -3834,7 +3840,7 @@
       // Nothing is replayed: refocus and reload what may have changed while disconnected.
       backend.focused = undefined;
       if (state.selectedKind === 'agent' && state.agent?.backendId === backend.id)
-        loadTimeline(state.agent, false);
+        reconnectTimeline(state.agent);
       else sendFocus();
     };
     ws.onmessage = event => {
