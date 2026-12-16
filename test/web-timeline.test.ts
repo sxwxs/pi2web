@@ -569,42 +569,61 @@ describe('opening a Session at its last message', () => {
     expect(ui.state.followOutput).toBe(true);
   });
 
-  it('loads a large last message once and shows it from its start when it arrives', async () => {
-    const ui = tall(900, 1000);
-    const large = {id: 'e4', kind: 'assistant', size: 9000};
-    ui.open([user, large]);
-    expect(ui.messages.scrollTop).toBe(600); // Only the placeholder so far: the end is as far as it goes.
-    ui.messages.scrollHeight = 3000; // The body arrives.
-    await vi.waitFor(() => expect(ui.body('e4')).toBe('full body of e4'));
-    expect(ui.messages.scrollTop).toBe(892);
-    expect(ui.requestAgent).toHaveBeenCalledExactlyOnceWith('bk:agent-a', '/sessions/s1/items/e4');
-  });
-
-  it('leaves a reader who scrolled away while a large last message loads where they are', async () => {
-    const ui = tall(900, 1000);
-    ui.open([user, {id: 'e4', kind: 'assistant', size: 9000}]);
-    ui.messages.scrollHeight = 3000;
-    ui.messages.scrollTop = 100;
-    ui.onMessagesScroll();
-    await vi.waitFor(() => expect(ui.body('e4')).toBe('full body of e4'));
-    expect(ui.messages.scrollTop).toBe(100);
-  });
-
-  it('shows the cached copy at its last message at once, then the snapshot the same way', () => {
+  /** Reopened from its cached copy, which ends with `reply`; the snapshot brings a newer reply. */
+  const reopened = () => {
     const ui = tall(1200);
     ui.open([user, reply]);
     ui.state.timeline = null;
     ui.messages.scrollTop = 0;
     ui.loadTimeline(ui.state.agent);
-    expect(ui.card('e4').open).toBe(true);
+    expect(ui.card('e4').open).toBe(true); // The cached last message, at once.
     expect(ui.messages.scrollTop).toBe(1192);
+    layout.set('e6', 1500);
+    const snapshot = () =>
+      ui.detail({
+        type: 'focus_state',
+        page: {
+          items: [user, reply, {id: 'e6', kind: 'assistant', size: 10, body: 'Also done.'}],
+          total: 3,
+          start: 0,
+          hasMore: false
+        },
+        live: null
+      });
+    return {...ui, snapshot};
+  };
+
+  it('moves on to the newer last message the snapshot brings', () => {
+    const ui = reopened();
+    ui.snapshot();
+    expect(ui.card('e6').open).toBe(true);
+    expect(ui.messages.scrollTop).toBe(1492);
+  });
+
+  it('leaves a reader who scrolled the cached copy where they are when the snapshot arrives', () => {
+    const ui = reopened();
+    ui.messages.scrollTop = 300;
+    ui.onMessagesScroll();
+    ui.snapshot();
+    expect(ui.messages.scrollTop).toBe(300);
+    expect(ui.card('e6').open).toBe(true);
+  });
+
+  it('keeps a streamed reply expanded once it is recorded, and folds thinking away', () => {
+    const ui = setup();
+    ui.open([user]);
+    ui.detail({type: 'delta', kind: 'thinking', delta: 'pondering'});
+    ui.detail({type: 'delta', kind: 'text', delta: 'Hello'});
     ui.detail({
-      type: 'focus_state',
-      page: {items: [user, reply], total: 2, start: 0, hasMore: false},
-      live: null
+      type: 'items',
+      clearLive: true,
+      items: [
+        {id: 'e5.0', kind: 'thinking', size: 9, body: 'pondering'},
+        {id: 'e5.1', kind: 'assistant', size: 5, body: 'Hello'}
+      ]
     });
-    expect(ui.card('e4').open).toBe(true);
-    expect(ui.messages.scrollTop).toBe(1192);
+    expect(ui.card('e5.1').open).toBe(true);
+    expect(ui.card('e5.0').open).toBe(false);
   });
 
   it('follows the output of a running Agent instead', () => {
