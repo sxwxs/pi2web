@@ -22,7 +22,7 @@ import type {TimelineEntry} from './timeline.js';
 import {PERFORMANCE_ENTRY, SessionPerformanceTracker} from './session-performance.js';
 import {SafePause} from './safe-pause.js';
 
-import {createOrchestratorExtension, type OrchestratorToolBridge} from './orchestrator/pi-extension.js';
+import {createCrossAgentExtension, type CrossAgentToolBridge} from './cross-agent/pi-extension.js';
 
 export type BackendOptions = {
   /** System prompt template copied onto the Agent at creation time. */
@@ -30,7 +30,7 @@ export type BackendOptions = {
   /** Ignore SYSTEM.md / APPEND_SYSTEM.md and templates: Pi's built-in prompt, used for previews only. */
   piDefaultPrompt?: boolean;
   /** In-process bridge for `profile=orchestrator` Agents. */
-  orchestratorBridge?: OrchestratorToolBridge;
+  orchestratorBridge?: CrossAgentToolBridge;
 };
 
 /** Older Pi builds resolved steer()/followUp() with undefined; treat anything but an explicit `handled` as queued. */
@@ -77,7 +77,7 @@ export class SdkBackend implements AgentBackend {
     // and system guidance.
     const extensionFactories =
       profile === 'orchestrator' && orchestratorBridge
-        ? [{name: 'pi2web-orchestrator', factory: createOrchestratorExtension(agentId, orchestratorBridge)}]
+        ? [{name: 'pi2web-orchestrator', factory: createCrossAgentExtension(agentId, orchestratorBridge)}]
         : [];
     // A template behaves like Pi's own prompt files: `replace` stands in for SYSTEM.md, `append` follows
     // APPEND_SYSTEM.md. `piDefaultPrompt` ignores both files to show what Pi itself would send.

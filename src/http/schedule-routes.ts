@@ -1,11 +1,11 @@
 import type http from 'node:http';
 import type {ScheduleManager} from '../schedules.js';
-import type {OrchestratorHub} from '../orchestrator/hub.js';
+import type {WatchHub} from '../cross-agent/watch-hub.js';
 import {json} from './utils.js';
 
 export type ScheduleRouteContext = {
   schedules: ScheduleManager;
-  orchestratorHub: OrchestratorHub;
+  watchHub: WatchHub;
   body(): Promise<any>;
 };
 
@@ -18,7 +18,7 @@ export type ScheduleRouteContext = {
  * - `POST /api/v1/schedule-runs/:runId/open`
  * - `GET/DELETE /api/v1/agents/:id/watches[/:watchId]`
  */
-export async function handleScheduleAndOrchestratorRoutes(
+export async function handleScheduleAndWatchRoutes(
   ctx: ScheduleRouteContext,
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -68,15 +68,15 @@ export async function handleScheduleAndOrchestratorRoutes(
   if (parts[2] === 'agents' && parts[4] === 'watches') {
     const id = decodeURIComponent(parts[3]);
     if (parts.length === 5 && req.method === 'GET')
-      return send(200, {data: {watches: ctx.orchestratorHub.listFor(id)}});
+      return send(200, {data: {watches: ctx.watchHub.listFor(id)}});
     if (parts.length === 5 && req.method === 'DELETE') {
-      const removed = ctx.orchestratorHub.unwatch(id);
-      return send(200, {data: {removed, watches: ctx.orchestratorHub.listFor(id)}});
+      const removed = ctx.watchHub.unwatch(id);
+      return send(200, {data: {removed, watches: ctx.watchHub.listFor(id)}});
     }
     if (parts.length === 6 && req.method === 'DELETE') {
       const watchId = decodeURIComponent(parts[5]);
-      const removed = ctx.orchestratorHub.unwatch(id, watchId);
-      return send(200, {data: {removed, watches: ctx.orchestratorHub.listFor(id)}});
+      const removed = ctx.watchHub.unwatch(id, watchId);
+      return send(200, {data: {removed, watches: ctx.watchHub.listFor(id)}});
     }
   }
   return false;

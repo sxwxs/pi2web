@@ -8,7 +8,7 @@ import {Check} from 'typebox/value';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 import {AgentManager, MockBackend, type AgentEvent, type AgentProfile} from '../src/agents.js';
-import {createOrchestratorExtension} from '../src/orchestrator/pi-extension.js';
+import {createCrossAgentExtension} from '../src/cross-agent/pi-extension.js';
 import schema from '../packages/protocol/websocket.schema.json' with {type: 'json'};
 
 class ScriptedBackend extends MockBackend {
@@ -67,7 +67,7 @@ async function setupServer() {
     dataDir,
     workspaces,
     agents,
-    orchestratorDebounceMs: 30,
+    watchDebounceMs: 30,
     schedulerTickMs: 60_000
   });
   cleanups.push(async () => {
@@ -156,9 +156,9 @@ describe('orchestrator agents and tools', () => {
 
     const registeredTools: Record<string, any> = {};
     let systemPromptHandler: ((ev: {systemPrompt: string}) => {systemPrompt: string}) | undefined;
-    createOrchestratorExtension(
+    createCrossAgentExtension(
       orch.agentId,
-      server.orchestratorToolBridge()
+      server.crossAgentToolBridge()
     )({
       on: (name: string, fn: any) => {
         if (name === 'before_agent_start') systemPromptHandler = fn;
@@ -271,14 +271,14 @@ describe('orchestrator agents and tools', () => {
     const release1 = backends.get(w1.agentId)!.backend.holdNextTurn();
     const release2 = backends.get(w2.agentId)!.backend.holdNextTurn();
 
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w1.agentId,
       message: 'Review PR part 1',
       notifyOnComplete: true,
       notifyGroup: 'review-r1',
       notifyLabel: 'model-A'
     });
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w2.agentId,
       message: 'Review PR part 2',
       notifyOnComplete: true,
@@ -311,7 +311,7 @@ describe('orchestrator agents and tools', () => {
     expect(orchBackend.prompts[0]).toContain('Reviewer 2');
     expect(orchBackend.prompts[0]).toContain('Mock response: Review PR part 1');
     expect(orchBackend.prompts[0]).toContain('Mock response: Review PR part 2');
-    expect(server.orchestratorHub.listFor(orch.agentId)).toEqual([]);
+    expect(server.watchHub.listFor(orch.agentId)).toEqual([]);
   });
 
   it('clears orchestrator watches via REST API and when orchestrator is unloaded', async () => {
@@ -320,17 +320,17 @@ describe('orchestrator agents and tools', () => {
     const worker = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
     const release = backends.get(worker.agentId)!.backend.holdNextTurn();
 
-    const sent = await server.orchestratorService.sendMessage(orch.agentId, {
+    const sent = await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: worker.agentId,
       message: 'Work',
       notifyOnComplete: true
     });
-    expect(server.orchestratorHub.listFor(orch.agentId)).toHaveLength(1);
+    expect(server.watchHub.listFor(orch.agentId)).toHaveLength(1);
 
     const del = await call('DELETE', `/api/v1/agents/${orch.agentId}/watches/${sent.watch!.id}`);
     expect(del.status).toBe(200);
     expect(del.data.removed).toBe(1);
-    expect(server.orchestratorHub.listFor(orch.agentId)).toEqual([]);
+    expect(server.watchHub.listFor(orch.agentId)).toEqual([]);
 
     release();
   });
@@ -341,7 +341,7 @@ describe('orchestrator agents and tools', () => {
     const orchBackend = backends.get(orch.agentId)!.backend;
 
     // 1. Schedule CRUD via orchestrator service (same path the tools call).
-    const sched = await server.orchestratorService.createSchedule(orch.agentId, {
+    const sched = await server.crossAgentService.createSchedule(orch.agentId, {
       name: 'Morning Report',
       scheduleKind: 'cron',
       scheduleExpr: '0 9 * * *',
@@ -349,10 +349,10 @@ describe('orchestrator agents and tools', () => {
       notifyMode: 'orchestrator'
     });
     expect(sched.notifyOrchestratorId).toBe(orch.agentId);
-    expect(server.orchestratorService.listSchedules().map(s => s.id)).toContain(sched.id);
-    const updated = await server.orchestratorService.updateSchedule(orch.agentId, sched.id, {enabled: false});
+    expect(server.crossAgentService.listSchedules().map(s => s.id)).toContain(sched.id);
+    const updated = await server.crossAgentService.updateSchedule(orch.agentId, sched.id, {enabled: false});
     expect(updated.enabled).toBe(false);
-    expect(server.orchestratorService.deleteSchedule(sched.id)).toEqual({deleted: true, id: sched.id});
+    expect(server.crossAgentService.deleteSchedule(sched.id)).toEqual({deleted: true, id: sched.id});
 
     // 2. Worker enters waiting_for_user -> orchestrator is notified promptly even inside a notifyGroup.
     const w1 = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, sessionName: 'W1'})).data;
@@ -360,13 +360,13 @@ describe('orchestrator agents and tools', () => {
     const release1 = backends.get(w1.agentId)!.backend.holdNextTurn();
     const release2 = backends.get(w2.agentId)!.backend.holdNextTurn();
 
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w1.agentId,
       message: 'Step 1',
       notifyOnComplete: true,
       notifyGroup: 'g-alert'
     });
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w2.agentId,
       message: 'Step 2',
       notifyOnComplete: true,
@@ -404,7 +404,7 @@ describe('orchestrator agents and tools', () => {
     const orchRun = server.agents.command(orch.agentId, 'prompt', 'User asks orchestrator');
     await vi.waitFor(() => expect(server.agents.get(orch.agentId).record.status).toBe('streaming'));
 
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: worker.agentId,
       message: 'Quick task',
       notifyOnComplete: true
@@ -437,7 +437,7 @@ describe('orchestrator agents and tools', () => {
     await vi.waitFor(() => expect(server.agents.get(orch.agentId).record.status).toBe('streaming'));
 
     // Reviewer 1 finishes immediately BEFORE reviewer 2 is even registered.
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w1.agentId,
       message: 'Review A',
       notifyOnComplete: true,
@@ -448,7 +448,7 @@ describe('orchestrator agents and tools', () => {
 
     // Now orchestrator registers reviewer 2 (held) into the same group and finishes its own turn.
     const release2 = backends.get(w2.agentId)!.backend.holdNextTurn();
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w2.agentId,
       message: 'Review B',
       notifyOnComplete: true,
@@ -460,7 +460,7 @@ describe('orchestrator agents and tools', () => {
 
     // Must still wait for reviewer 2 rather than firing a partial notification for reviewer 1.
     expect(orchBackend.prompts).toHaveLength(1);
-    expect(server.orchestratorHub.listFor(orch.agentId)).toHaveLength(2);
+    expect(server.watchHub.listFor(orch.agentId)).toHaveLength(2);
 
     release2();
     await vi.waitFor(() => expect(orchBackend.prompts).toHaveLength(2));
@@ -481,7 +481,7 @@ describe('orchestrator agents and tools', () => {
     });
 
     await expect(
-      server.orchestratorService.createWorker(orch.agentId, {
+      server.crossAgentService.createWorker(orch.agentId, {
         workspaceId: workspace.id,
         sessionName: 'Doomed',
         initialPrompt: 'fail now'
@@ -506,19 +506,19 @@ describe('orchestrator agents and tools', () => {
 
     // 1. Explicit watch rejects idle worker; unwatch requires an explicit target/watchId.
     expect(() =>
-      server.orchestratorService.watchAgents(orch.agentId, {action: 'watch', agentId: worker.agentId})
+      server.crossAgentService.watchAgents(orch.agentId, {action: 'watch', agentId: worker.agentId})
     ).toThrow(/no active run to watch/i);
-    expect(() => server.orchestratorService.watchAgents(orch.agentId, {action: 'unwatch'})).toThrow(
+    expect(() => server.crossAgentService.watchAgents(orch.agentId, {action: 'unwatch'})).toThrow(
       /watchId or agentId is required/i
     );
 
     // 2. Search with workspace-relative cwd and partial prefix works without failing.
-    const byRel = await server.orchestratorService.searchSessions(orch.agentId, {
+    const byRel = await server.crossAgentService.searchSessions(orch.agentId, {
       workspaceId: workspace.id,
       cwd: 'packages/api'
     });
     expect(byRel.agents.map(a => a.agentId)).toContain(worker.agentId);
-    const byPrefix = await server.orchestratorService.searchSessions(orch.agentId, {
+    const byPrefix = await server.crossAgentService.searchSessions(orch.agentId, {
       workspaceId: workspace.id,
       cwd: 'packages/ap'
     });
@@ -527,9 +527,9 @@ describe('orchestrator agents and tools', () => {
     // 3. Long itemId body returns unmodified slices with offset/hasMore/nextOffset.
     const longText = 'line1\n  indented   spaces\n' + 'X'.repeat(500);
     await server.agents.command(worker.agentId, 'prompt', longText);
-    const page = await server.orchestratorService.readSession({agentId: worker.agentId, limit: 10});
+    const page = await server.crossAgentService.readSession({agentId: worker.agentId, limit: 10});
     const userItem = page.items!.find((i: any) => i.kind === 'user') as any;
-    const slice1 = await server.orchestratorService.readSession({
+    const slice1 = await server.crossAgentService.readSession({
       agentId: worker.agentId,
       itemId: userItem.id,
       offset: 0,
@@ -537,7 +537,7 @@ describe('orchestrator agents and tools', () => {
     });
     expect(slice1.hasMore).toBe(true);
     expect(slice1.body).toBe(longText.slice(0, 120));
-    const slice2 = await server.orchestratorService.readSession({
+    const slice2 = await server.crossAgentService.readSession({
       agentId: worker.agentId,
       itemId: userItem.id,
       offset: slice1.nextOffset,
@@ -563,12 +563,12 @@ describe('orchestrator agents and tools', () => {
     });
     await vi.waitFor(() => expect(server.agents.get(worker.agentId).record.status).toBe('waiting_for_user'));
 
-    const {watch} = server.orchestratorService.watchAgents(orch.agentId, {
+    const {watch} = server.crossAgentService.watchAgents(orch.agentId, {
       action: 'watch',
       agentId: worker.agentId
     });
     // Cancel the watch before the orchestrator finishes; queued dialog notification must also be purged.
-    server.orchestratorService.watchAgents(orch.agentId, {action: 'unwatch', watchId: watch!.id});
+    server.crossAgentService.watchAgents(orch.agentId, {action: 'unwatch', watchId: watch!.id});
     releaseOrch();
     await orchRun;
     await new Promise(r => setTimeout(r, 100));

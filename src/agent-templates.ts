@@ -1,7 +1,7 @@
 import {getAgentDir, parseFrontmatter} from '@earendil-works/pi-coding-agent';
 import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {STARTER_AGENT_TEMPLATES} from './orchestrator/templates.js';
+import {STARTER_AGENT_TEMPLATES} from './cross-agent/templates.js';
 
 /**
  * How a template's text is combined with Pi's system prompt.

@@ -15,7 +15,7 @@ import type {ScheduleTaskInput} from '../schedules.js';
  * In-process bridge owned by the pi2web server for `profile=orchestrator` Agents.
  * No pairing code or HTTP endpoint enters model context.
  */
-export type OrchestratorToolBridge = {
+export type CrossAgentToolBridge = {
   listWorkspaces: () => unknown;
   listModels: (input: {workspaceId?: string; relativeCwd?: string; cwd?: string}) => Promise<unknown>;
   listTemplates: () => unknown;
@@ -70,8 +70,8 @@ const asJsonResult = (data: unknown) => ({
 });
 
 /** Inline-only Pi extension loaded exclusively for `profile=orchestrator` sessions. */
-export function createOrchestratorExtension(agentId: string, bridge: OrchestratorToolBridge) {
-  return function orchestratorExtension(pi: ExtensionAPI) {
+export function createCrossAgentExtension(agentId: string, bridge: CrossAgentToolBridge) {
+  return function crossAgentExtension(pi: ExtensionAPI) {
     pi.on('before_agent_start', event => ({
       systemPrompt: `${event.systemPrompt}\n\n${ORCHESTRATOR_SYSTEM_GUIDANCE}`
     }));

@@ -9,14 +9,14 @@ import type {FollowUpAdvisor} from '../follow-up-advisor.js';
 import type {ScheduleManager, ScheduleTaskInput, ScheduledTask} from '../schedules.js';
 import {buildTimeline, contentText, itemBody, pageTimeline, type TimelineEntry} from '../timeline.js';
 import {clipSummaryField} from '../voice.js';
-import type {OrchestratorHub, WatchView} from './hub.js';
+import type {WatchHub, WatchView} from './watch-hub.js';
 
-export type OrchestratorServiceDeps = {
+export type CrossAgentServiceDeps = {
   agents: AgentManager;
   workspaces: WorkspaceStore;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
-  orchestratorHub: OrchestratorHub;
+  watchHub: WatchHub;
   schedules: ScheduleManager;
   orchestratorDir: string;
   followUp?: FollowUpAdvisor;
@@ -95,8 +95,8 @@ const invalid = (message: string) => Object.assign(new Error(message), {code: 'I
 const MAX_ITEM_BODY_CHARS = 16_000;
 const MAX_READ_TEXT_CHARS = 4_000;
 
-export class OrchestratorService {
-  constructor(private readonly deps: OrchestratorServiceDeps) {}
+export class CrossAgentService {
+  constructor(private readonly deps: CrossAgentServiceDeps) {}
 
   listWorkspaces() {
     return this.deps.workspaces.list();
@@ -137,7 +137,7 @@ export class OrchestratorService {
     } = {}
   ) {
     const watches = new Map<string, WatchView>();
-    for (const watch of this.deps.orchestratorHub.listFor(callerId)) watches.set(watch.targetId, watch);
+    for (const watch of this.deps.watchHub.listFor(callerId)) watches.set(watch.targetId, watch);
     return this.deps.agents
       .list()
       .filter(record => {
@@ -489,7 +489,7 @@ export class OrchestratorService {
       let watch: WatchView | undefined;
       if (input.initialPrompt?.trim()) {
         if (input.notifyOnComplete) {
-          watch = this.deps.orchestratorHub.watch(callerId, record.agentId, {
+          watch = this.deps.watchHub.watch(callerId, record.agentId, {
             group: input.notifyGroup,
             label: input.notifyLabel ?? input.sessionName
           });
@@ -500,7 +500,7 @@ export class OrchestratorService {
           this.deps.metadata.scheduleAgent(this.deps.agents.get(record.agentId).record);
           void this.deps.indexAgentSession(record.agentId);
         } catch (error) {
-          if (watch) this.deps.orchestratorHub.unwatch(callerId, watch.id);
+          if (watch) this.deps.watchHub.unwatch(callerId, watch.id);
           throw error;
         }
       }
@@ -530,7 +530,7 @@ export class OrchestratorService {
 
     let watch: WatchView | undefined;
     if (input.notifyOnComplete) {
-      watch = this.deps.orchestratorHub.watch(callerId, input.agentId, {
+      watch = this.deps.watchHub.watch(callerId, input.agentId, {
         group: input.notifyGroup,
         label: input.notifyLabel
       });
@@ -548,7 +548,7 @@ export class OrchestratorService {
         ...(watch ? {watch} : {})
       };
     } catch (error) {
-      if (watch) this.deps.orchestratorHub.unwatch(callerId, watch.id);
+      if (watch) this.deps.watchHub.unwatch(callerId, watch.id);
       throw error;
     }
   }
@@ -563,7 +563,7 @@ export class OrchestratorService {
       watchId?: string;
     }
   ) {
-    if (input.action === 'list') return {watches: this.deps.orchestratorHub.listFor(callerId)};
+    if (input.action === 'list') return {watches: this.deps.watchHub.listFor(callerId)};
     if (input.action === 'watch') {
       if (!input.agentId) throw invalid('agentId is required for watch');
       const target = this.deps.agents.get(input.agentId).record;
@@ -572,17 +572,17 @@ export class OrchestratorService {
           `Agent ${input.agentId} is currently ${target.status} (no active run to watch). Use pi2web_read_session to inspect its latest output or pi2web_send_message with notifyOnComplete=true.`
         );
       }
-      const watch = this.deps.orchestratorHub.watch(callerId, input.agentId, {
+      const watch = this.deps.watchHub.watch(callerId, input.agentId, {
         group: input.group,
         label: input.label
       });
-      return {watch, watches: this.deps.orchestratorHub.listFor(callerId)};
+      return {watch, watches: this.deps.watchHub.listFor(callerId)};
     }
     if (input.action === 'unwatch') {
       const target = (input.watchId ?? input.agentId ?? '').trim();
       if (!target) throw invalid('watchId or agentId is required for unwatch');
-      const removed = this.deps.orchestratorHub.unwatch(callerId, target);
-      return {removed, watches: this.deps.orchestratorHub.listFor(callerId)};
+      const removed = this.deps.watchHub.unwatch(callerId, target);
+      return {removed, watches: this.deps.watchHub.listFor(callerId)};
     }
     throw invalid('action must be list, watch, or unwatch');
   }

@@ -563,7 +563,7 @@ describe('archiving an Agent', () => {
     backend.publish({type: 'agent_settled'});
     await waitFor(() => server.calls.views().length === 1);
     await server.calls.answer(server.calls.views()[0].id, 'phone');
-    await server.orchestratorService.controlAgent('orchestrator-1', {
+    await server.crossAgentService.controlAgent('orchestrator-1', {
       agentId: agent.agentId,
       action: 'archive'
     });

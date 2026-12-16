@@ -8,7 +8,7 @@ import {
 } from '../agent-templates.js';
 import {json} from './utils.js';
 
-import {STARTER_AGENT_TEMPLATES} from '../orchestrator/templates.js';
+import {STARTER_AGENT_TEMPLATES} from '../cross-agent/templates.js';
 
 export type SystemPromptRouteContext = {
   agents: AgentManager;

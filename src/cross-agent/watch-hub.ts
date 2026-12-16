@@ -15,7 +15,7 @@ import {assistantText, clipSummaryField} from '../voice.js';
  */
 export type WatchOutcome = 'completed' | 'aborted' | 'paused' | 'error' | 'waiting_for_user' | 'stopped';
 
-export type OrchestratorWatch = {
+export type CompletionWatch = {
   id: string;
   orchestratorId: string;
   targetId: string;
@@ -54,7 +54,7 @@ export type WatchView = {
   settled?: {outcome: WatchOutcome; finishedAt: number};
 };
 
-export type OrchestratorHubOptions = {
+export type WatchHubOptions = {
   agents: AgentManager;
   /** Coalescing delay for ungrouped completions so nearly simultaneous workers wake the orchestrator once. */
   debounceMs?: number;
@@ -65,9 +65,9 @@ export type OrchestratorHubOptions = {
 const BUSY_STATUSES = new Set(['starting', 'streaming', 'waiting_for_user', 'stopping']);
 const SUMMARY_MAX_CHARS = 3000;
 
-export class OrchestratorHub {
+export class WatchHub {
   private emitter = new EventEmitter();
-  private watches = new Map<string, OrchestratorWatch>();
+  private watches = new Map<string, CompletionWatch>();
   /** Latest assistant output and error for currently watched Agents during their active run. */
   private lastReply = new Map<string, {text: string; error?: string}>();
   /** Pending results waiting for debounce or for the orchestrator to become idle. */
@@ -78,7 +78,7 @@ export class OrchestratorHub {
   private unsubscribe?: () => void;
   private closed = false;
   private readonly debounceMs: number;
-  constructor(private readonly options: OrchestratorHubOptions) {
+  constructor(private readonly options: WatchHubOptions) {
     this.debounceMs = options.debounceMs ?? 1200;
   }
 
@@ -157,7 +157,7 @@ export class OrchestratorHub {
         return this.viewOf(existing);
       }
     }
-    const watch: OrchestratorWatch = {
+    const watch: CompletionWatch = {
       id: randomUUID(),
       orchestratorId,
       targetId,
@@ -172,7 +172,7 @@ export class OrchestratorHub {
   }
 
   /** If the target already entered `waiting_for_user` before the watch was added, surface that dialog now. */
-  private notifyExistingDialogs(watch: OrchestratorWatch) {
+  private notifyExistingDialogs(watch: CompletionWatch) {
     try {
       const snapshot = this.options.agents.snapshotState(watch.targetId);
       const pendingDialog = snapshot.activity.dialogs[0];
@@ -239,7 +239,7 @@ export class OrchestratorHub {
     for (const orchestratorId of affected) this.emitWatches(orchestratorId);
   }
 
-  private viewOf(watch: OrchestratorWatch): WatchView {
+  private viewOf(watch: CompletionWatch): WatchView {
     const target = this.safeRecord(watch.targetId);
     return {
       id: watch.id,
@@ -372,7 +372,7 @@ export class OrchestratorHub {
   }
 
   private completeWatches(
-    matching: OrchestratorWatch[],
+    matching: CompletionWatch[],
     outcome: WatchOutcome,
     summary?: string,
     error?: string
@@ -386,7 +386,7 @@ export class OrchestratorHub {
   }
 
   private buildResult(
-    watch: OrchestratorWatch,
+    watch: CompletionWatch,
     outcome: WatchOutcome,
     summary?: string,
     error?: string
@@ -406,7 +406,7 @@ export class OrchestratorHub {
     };
   }
 
-  private recordOutcome(watch: OrchestratorWatch, outcome: WatchOutcome, summary?: string, error?: string) {
+  private recordOutcome(watch: CompletionWatch, outcome: WatchOutcome, summary?: string, error?: string) {
     const result = this.buildResult(watch, outcome, summary, error);
     if (!watch.group) {
       this.watches.delete(watch.id);
@@ -422,7 +422,7 @@ export class OrchestratorHub {
     // worker (e.g. an immediate API error) cannot close the group before sibling watches are added.
     const orchestrator = this.safeRecord(orchestratorId);
     if (orchestrator && BUSY_STATUSES.has(orchestrator.status)) return;
-    const groups = new Map<string, OrchestratorWatch[]>();
+    const groups = new Map<string, CompletionWatch[]>();
     for (const watch of this.watches.values()) {
       if (watch.orchestratorId !== orchestratorId || !watch.group) continue;
       const list = groups.get(watch.group) ?? [];
