@@ -3603,6 +3603,8 @@
       setUnseen(message.agentId, null);
       sessionKeyboard.updateAgent({...message.state, agentId: message.agentId});
       setAgentStatus(message.agentId, message.state.status);
+      // The switch may have changed on another device while this socket was disconnected.
+      setAgentCrossAgent(message.agentId, message.state.crossAgent === true);
       setAgentQueue(message.agentId, message.state.activity?.queue);
       setAgentActivity(message.agentId, message.state.activity);
       restoreExtensionRequests(message.agentId, message.state.activity);
