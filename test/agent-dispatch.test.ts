@@ -2,7 +2,7 @@ import {describe, it, expect, vi} from 'vitest';
 import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 
 const deferred = <T>() => {
@@ -24,7 +24,7 @@ async function setup(onCreate?: (backend: HeldBackend, index: number) => Promise
   const workspaces = new WorkspaceStore();
   await workspaces.add('test', await mkdtemp(path.join(tmpdir(), 'pi2web-dispatch-')));
   const backends: HeldBackend[] = [];
-  const agents = new AgentManager(workspaces, async (id, cwd) => {
+  const agents = new Sessions(workspaces, async (id, cwd) => {
     const backend = new HeldBackend(id, cwd);
     backends.push(backend);
     await onCreate?.(backend, backends.length - 1);

@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 let server: RemotePiServer | undefined;
 afterEach(async () => {
   await server?.stop();
@@ -15,7 +15,7 @@ describe('slash commands and session bash', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'remote-pi-')),
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
     const first = await server.auth.init(),
       address = await server.start(),

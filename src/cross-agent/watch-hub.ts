@@ -1,6 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
-import type {AgentEvent, AgentManager, AgentRecord} from '../agents.js';
+import type {AgentEvent, Sessions, SessionRecord} from '../sessions.js';
 import {assistantText, clipSummaryField} from '../voice.js';
 
 /**
@@ -55,7 +55,7 @@ export type WatchView = {
 };
 
 export type WatchHubOptions = {
-  agents: AgentManager;
+  agents: Sessions;
   /** Coalescing delay for ungrouped completions so nearly simultaneous workers wake the watching Agent once. */
   debounceMs?: number;
   /** Fallback flush delay when a watched Agent was already idle or finished without a follow-up event. */
@@ -257,7 +257,7 @@ export class WatchHub {
     };
   }
 
-  private safeRecord(agentId: string): AgentRecord | undefined {
+  private safeRecord(agentId: string): SessionRecord | undefined {
     try {
       return this.options.agents.get(agentId).record;
     } catch {

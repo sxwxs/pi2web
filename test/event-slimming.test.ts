@@ -3,7 +3,7 @@ import {mkdtemp, mkdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
-import {AgentManager, MockBackend, slimEvent, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, slimEvent, type AgentEvent} from '../src/sessions.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 
@@ -79,7 +79,7 @@ async function focusedClient() {
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('test', workspaceDir);
   let backend!: ControlledBackend;
-  const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+  const agents = new Sessions(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
   const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
   const {token} = await server.auth.init(),
     address = await server.start();

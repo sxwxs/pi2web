@@ -14,7 +14,7 @@ import type {PromptTemplate} from '../src/prompt-templates.js';
 import {PromptTemplateStore} from '../src/prompt-templates.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 
 const template = (name: string, description: string, content = `${description} content`): PromptTemplate => ({
   name,
@@ -260,7 +260,7 @@ describe('follow-up advice over the API', () => {
   });
   const start = async (dataDir: string) => {
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     server = new RemotePiServer({
       port: 0,
       noAuth: true,

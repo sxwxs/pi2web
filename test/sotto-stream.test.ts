@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {WebSocket, WebSocketServer} from 'ws';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 
 const temp = (prefix: string) => mkdtemp(path.join(tmpdir(), prefix));
 const message = (ws: WebSocket): Promise<any> =>
@@ -54,7 +54,7 @@ describe('live browser dictation relay', () => {
       });
     });
     const workspaces = new WorkspaceStore();
-    const agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+    const agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     const server = new RemotePiServer({
       port: 0,
       noAuth: true,

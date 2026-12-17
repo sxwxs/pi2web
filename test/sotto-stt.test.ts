@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {SottoSttService} from '../src/sotto-stt.js';
 import type {MetadataStore} from '../src/metadata-store.js';
 
@@ -132,7 +132,7 @@ describe('local Sotto STT configuration and proxy', () => {
     await new Promise<void>(resolve => sotto.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${(sotto.address() as any).port}`;
     const workspaces = new WorkspaceStore();
-    const agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+    const agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     const dataDir = await temp('pi2web-sotto-');
     const server = new RemotePiServer({port: 0, noAuth: true, dataDir, workspaces, agents});
     try {

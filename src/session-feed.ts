@@ -1,4 +1,4 @@
-import type {AgentEvent} from './agents.js';
+import type {AgentEvent} from './sessions.js';
 import {buildTimeline, contentText, pageTimeline, type TimelineEntry, type TimelineItem} from './timeline.js';
 
 /** What a backend exposes of its session for the timeline. */
@@ -27,7 +27,7 @@ type Published = {sessionId: string; leafId: string | null; ids: string[]};
  * Turns one backend's raw events into the detail stream. After any event, if the session's
  * leaf moved, the branch is projected again and the items after the published ones are sent.
  */
-export class AgentFeed {
+export class SessionFeed {
   private published: Published;
   private live = {active: false, text: '', thinking: ''};
   private clearLive = false;

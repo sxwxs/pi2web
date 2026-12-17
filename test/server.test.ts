@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 let server: RemotePiServer | undefined;
 afterEach(async () => {
   await server?.stop();
@@ -87,7 +87,7 @@ describe('HTTP server', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     const makeServer = () => {
       const workspaces = new WorkspaceStore(),
-        agents = new AgentManager(workspaces, (id, cwd, session) => new MockBackend(id, cwd, session));
+        agents = new Sessions(workspaces, (id, cwd, session) => new MockBackend(id, cwd, session));
       return new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
     };
     server = makeServer();
@@ -150,7 +150,7 @@ describe('HTTP server', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     await import('node:fs/promises').then(fs => fs.writeFile(path.join(root, 'a.txt'), 'hello'));
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
     const first = await server.auth.init(),
       address = await server.start(),
@@ -265,7 +265,7 @@ describe('HTTP server', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-')),
       workspaces = new WorkspaceStore(),
       workspace = workspaces.add('x', root),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
     const first = await server.auth.init(),
       address = await server.start(),

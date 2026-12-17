@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {readFileSync} from 'node:fs';
-import {PROTOCOL_VERSION} from '../src/ws/agent-socket.js';
+import {PROTOCOL_VERSION} from '../src/ws/session-socket.js';
 
 describe('protocol version', () => {
   it('is the same in the Web UI and the server', () => {

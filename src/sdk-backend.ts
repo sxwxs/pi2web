@@ -9,9 +9,15 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
-import type {AgentBackend, AgentEvent, AgentQueue, AgentState, QueuedInputDisposition} from './agents.js';
+import type {
+  SessionBackend,
+  AgentEvent,
+  SessionQueue,
+  SessionState,
+  QueuedInputDisposition
+} from './sessions.js';
 import type {AgentTemplateSnapshot} from './agent-templates.js';
-import type {TimelineSource} from './agent-feed.js';
+import type {TimelineSource} from './session-feed.js';
 import type {TimelineEntry} from './timeline.js';
 import {PERFORMANCE_ENTRY, SessionPerformanceTracker} from './session-performance.js';
 import {SafePause} from './safe-pause.js';
@@ -40,7 +46,7 @@ const normalizeDisposition = (value: unknown): QueuedInputDisposition =>
   value === 'handled' ? 'handled' : 'queued';
 
 /** Real in-process Pi SDK backend with session/model/extension controls exposed to remote clients. */
-export class SdkBackend implements AgentBackend {
+export class SdkBackend implements SessionBackend {
   private disposed = false;
   private events = new EventEmitter();
   private readonly safePause: SafePause;
@@ -179,18 +185,18 @@ export class SdkBackend implements AgentBackend {
   async followUp(message: string): Promise<QueuedInputDisposition> {
     return normalizeDisposition(await this.session.followUp(message));
   }
-  async getQueue(): Promise<AgentQueue> {
+  async getQueue(): Promise<SessionQueue> {
     return {
       steering: [...this.session.getSteeringMessages()],
       followUp: [...this.session.getFollowUpMessages()]
     };
   }
   /** Drop queued steering and follow-up messages and hand them back so a client can restore them to its composer. */
-  async clearQueue(): Promise<AgentQueue> {
+  async clearQueue(): Promise<SessionQueue> {
     const cleared = this.session.clearQueue();
     return {steering: [...cleared.steering], followUp: [...cleared.followUp]};
   }
-  async moveQueue(from: keyof AgentQueue, index: number, expected: string): Promise<AgentQueue> {
+  async moveQueue(from: keyof SessionQueue, index: number, expected: string): Promise<SessionQueue> {
     const before = {
       steering: [...this.session.getSteeringMessages()],
       followUp: [...this.session.getFollowUpMessages()]
@@ -218,7 +224,7 @@ export class SdkBackend implements AgentBackend {
   abort() {
     return this.session.abort();
   }
-  async getState(): Promise<AgentState> {
+  async getState(): Promise<SessionState> {
     return {
       agentId: this.agentId,
       sessionId: this.session.sessionId,

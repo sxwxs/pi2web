@@ -7,7 +7,7 @@ import WebSocket from 'ws';
 import {Check} from 'typebox/value';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import schema from '../packages/protocol/websocket.schema.json' with {type: 'json'};
 
 /** A run that stays streaming until the test releases it. */
@@ -31,7 +31,7 @@ async function setup() {
     root = await mkdtemp(path.join(tmpdir(), 'remote-pi-pause-ws-'));
   const workspaces = new WorkspaceStore(),
     backends: HeldBackend[] = [];
-  const agents = new AgentManager(workspaces, (id, cwd) => {
+  const agents = new Sessions(workspaces, (id, cwd) => {
     const backend = new HeldBackend(id, cwd);
     backends.push(backend);
     return backend;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {randomUUID} from 'node:crypto';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
-import type {AgentManager, AgentRecord} from './agents.js';
+import type {Sessions, SessionRecord} from './sessions.js';
 import type {AgentTemplateStore} from './agent-templates.js';
 import type {MetadataStore} from './metadata-store.js';
 import type {WorkspaceStore} from './workspaces.js';
@@ -93,7 +93,7 @@ export type ScheduleEvent = {
 export type SchedulerOptions = {
   connection: () => Database.Database;
   schedulesDir: string;
-  agents: AgentManager;
+  agents: Sessions;
   workspaces: WorkspaceStore;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
@@ -618,7 +618,7 @@ export class ScheduleManager {
    * if still loaded/active). Reuses any live Agent already attached to the same sessionFile to avoid
    * duplicate backends writing to one JSONL file, and uses the session file's original cwd.
    */
-  async openRunAgent(runId: string): Promise<AgentRecord> {
+  async openRunAgent(runId: string): Promise<SessionRecord> {
     const run = this.getRun(runId);
     if (run.agentId) {
       try {
@@ -636,7 +636,7 @@ export class ScheduleManager {
     try {
       sessionCwd = SessionManager.open(run.sessionFile).getCwd() || '';
     } catch {}
-    let created: AgentRecord;
+    let created: SessionRecord;
     if (sessionCwd && existsSync(sessionCwd)) {
       const matched = await this.options.workspaces.matchDirectory(sessionCwd).catch(() => undefined);
       created = matched
@@ -666,7 +666,7 @@ export class ScheduleManager {
     // Reserve synchronously before any I/O or await so concurrent ticks / double-clicks cannot overlap.
     this.activeByTask.set(task.id, {runId, taskId: task.id});
     const dir = this.historyDir(task.id);
-    let agent: AgentRecord | undefined;
+    let agent: SessionRecord | undefined;
     try {
       mkdirSync(path.join(dir, 'runs'), {recursive: true});
       const template = task.templateId ? this.options.templates.snapshot(task.templateId) : undefined;
@@ -1037,7 +1037,7 @@ export class ScheduleManager {
       // whose recipient was later archived.
       const recipientChanged = !existing || notifyAgentId !== existing.notifyAgentId;
       if (enabled || recipientChanged) {
-        let recipient: AgentRecord;
+        let recipient: SessionRecord;
         try {
           recipient = this.options.agents.get(notifyAgentId).record;
         } catch {

@@ -2,14 +2,14 @@ import type http from 'node:http';
 import type {MetadataStore} from '../metadata-store.js';
 import type {PromptTemplateStore} from '../prompt-templates.js';
 import type {FollowUpAdvisor} from '../follow-up-advisor.js';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import {json} from './utils.js';
 
 export type PromptLibraryRouteContext = {
   metadata: MetadataStore;
   promptTemplates: PromptTemplateStore;
   followUp: FollowUpAdvisor;
-  agents: AgentManager;
+  agents: Sessions;
   body(): Promise<any>;
 };
 

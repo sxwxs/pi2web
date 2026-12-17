@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {AgentTemplateStore, formatTemplateFile} from '../src/agent-templates.js';
 
 const temp = (prefix: string) => mkdtemp(path.join(tmpdir(), prefix));
@@ -71,7 +71,7 @@ describe('system prompt and template API', () => {
   });
   const boot = async (dataDir: string) => {
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd, session, options) => {
+      agents = new Sessions(workspaces, (id, cwd, session, options) => {
         // Persist mock conversation messages too: restarting must not turn a used Agent into an empty one.
         const sessionFile = session ?? path.join(dataDir, `${id}.jsonl`);
         return new (class extends MockBackend {
@@ -280,7 +280,7 @@ describe('system prompt and template API', () => {
     const dataDir = await temp('pi2web-data-'),
       root = await temp('pi2web-ws-');
     const workspaces = new WorkspaceStore();
-    const agents = new AgentManager(
+    const agents = new Sessions(
       workspaces,
       (id, cwd, session, options) => new MockBackend(id, cwd, session, options)
     );

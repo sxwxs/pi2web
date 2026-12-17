@@ -6,7 +6,7 @@ import WebSocket from 'ws';
 import {once} from 'node:events';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import {Check} from 'typebox/value';
 import schema from '../packages/protocol/websocket.schema.json' with {type: 'json'};
 
@@ -32,7 +32,7 @@ async function setup() {
     root = await mkdtemp(path.join(tmpdir(), 'remote-pi-queue-ws-'));
   const workspaces = new WorkspaceStore(),
     backends: HeldBackend[] = [];
-  const agents = new AgentManager(workspaces, (id, cwd) => {
+  const agents = new Sessions(workspaces, (id, cwd) => {
     const backend = new HeldBackend(id, cwd);
     backends.push(backend);
     runningBackends.push(backend);

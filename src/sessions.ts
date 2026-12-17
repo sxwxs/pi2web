@@ -7,11 +7,11 @@ import type {WorkspaceStore} from './workspaces.js';
 import {createSdkBackend, type BackendOptions} from './sdk-backend.js';
 import type {AgentTemplateSnapshot} from './agent-templates.js';
 import {ActivityTracker, type Activity} from './activity.js';
-import {AgentFeed, type DetailMessage, type TimelineSource} from './agent-feed.js';
+import {SessionFeed, type DetailMessage, type TimelineSource} from './session-feed.js';
 import {buildTimeline, forkPoints, itemBody, pageTimeline, type TimelineEntry} from './timeline.js';
 import {voiceCorrectionContext} from './voice-correction-context.js';
 import {sessionPerformance} from './session-performance.js';
-export type AgentState = {
+export type SessionState = {
   status:
     | 'unloaded'
     | 'starting'
@@ -37,7 +37,7 @@ export type AgentEvent = {type: string; [key: string]: unknown};
 export function slimEvent(event: AgentEvent): AgentEvent | undefined {
   const e = event as any;
   switch (event.type) {
-    // Streamed text and running tool output reach viewing clients through AgentFeed, not as events.
+    // Streamed text and running tool output reach viewing clients through SessionFeed, not as events.
     case 'message_update':
     case 'tool_execution_update':
       return undefined;
@@ -74,13 +74,13 @@ export function slimEvent(event: AgentEvent): AgentEvent | undefined {
 }
 /** Whether a steered or follow-up message reached the running turn or is waiting for it. */
 export type QueuedInputDisposition = 'handled' | 'queued';
-export type AgentQueue = {steering: string[]; followUp: string[]};
+export type SessionQueue = {steering: string[]; followUp: string[]};
 /** Live activity plus what clients need to rebuild dialog controls and the queue bar. */
-export type AgentActivity = Activity & {
+export type SessionActivity = Activity & {
   dialogRequests: AgentEvent[];
-  queue: AgentQueue;
+  queue: SessionQueue;
 };
-export type AgentSnapshotState = AgentState & {activity: AgentActivity};
+export type SessionSnapshot = SessionState & {activity: SessionActivity};
 export type SlashCommandSummary = {
   name: string;
   description?: string;
@@ -101,14 +101,14 @@ export type BashRunResult = {
   cancelled: boolean;
   truncated: boolean;
 };
-export interface AgentBackend {
+export interface SessionBackend {
   /** Resolves when the run finishes; onAccepted fires after validation, before running it. */
   prompt(message: string, onAccepted?: () => void): Promise<void>;
   steer(message: string): Promise<QueuedInputDisposition>;
   followUp(message: string): Promise<QueuedInputDisposition>;
-  getQueue(): Promise<AgentQueue>;
-  clearQueue(): Promise<AgentQueue>;
-  moveQueue(from: keyof AgentQueue, index: number, expected: string): Promise<AgentQueue>;
+  getQueue(): Promise<SessionQueue>;
+  clearQueue(): Promise<SessionQueue>;
+  moveQueue(from: keyof SessionQueue, index: number, expected: string): Promise<SessionQueue>;
   abort(): Promise<void>;
   /**
    * Safe pause: end the running turn after its tool results are recorded and before the next model
@@ -116,7 +116,7 @@ export interface AgentBackend {
    */
   requestPause(): Promise<void>;
   cancelPause(): Promise<void>;
-  getState(): Promise<AgentState>;
+  getState(): Promise<SessionState>;
   /** The session's current branch, for the timeline. Must be cheap when the leaf has not moved. */
   timeline(): TimelineSource;
   getSystemPrompt(): Promise<SystemPromptInfo>;
@@ -139,12 +139,12 @@ export interface AgentBackend {
   dispose(): Promise<void>;
 }
 /** Deterministic backend used by the server and tests. The SDK adapter can implement the same contract. */
-export class MockBackend implements AgentBackend {
+export class MockBackend implements SessionBackend {
   private emitter = new EventEmitter();
-  private state: AgentState;
+  private state: SessionState;
   private entries: TimelineEntry[] = [];
   private timer?: ReturnType<typeof setTimeout>;
-  private queue: AgentQueue = {steering: [], followUp: []};
+  private queue: SessionQueue = {steering: [], followUp: []};
   private pauseRequested = false;
   /** Whether the cross-agent tools are shown; tests read it. */
   crossAgent: boolean;
@@ -237,7 +237,7 @@ export class MockBackend implements AgentBackend {
     this.emitQueue();
     return cleared;
   }
-  async moveQueue(from: keyof AgentQueue, index: number, expected: string) {
+  async moveQueue(from: keyof SessionQueue, index: number, expected: string) {
     if (this.state.status !== 'streaming' || this.queue[from][index] !== expected)
       throw Object.assign(new Error('Queued message has changed or already been consumed'), {
         code: 'QUEUE_CHANGED'
@@ -356,7 +356,7 @@ export class MockBackend implements AgentBackend {
     this.emitter.removeAllListeners();
   }
 }
-export type AgentRecord = AgentState & {
+export type SessionRecord = SessionState & {
   /** Absent for Agents outside every Workspace: standalone scheduled runs, and former orchestrators. */
   workspaceId?: string;
   /** Cross-agent communication: whether the model sees the `pi2web_*` tools. Can change at any time. */
@@ -367,38 +367,38 @@ export type AgentRecord = AgentState & {
   /** Creation or the start of the last run; orders the Agent list. */
   lastActiveAt: string;
 };
-export type AgentCreateOptions = {template?: AgentTemplateSnapshot; crossAgent?: boolean};
+export type SessionCreateOptions = {template?: AgentTemplateSnapshot; crossAgent?: boolean};
 /** What a backend of this Agent is created with. */
-const backendOptions = ({template, crossAgent}: AgentCreateOptions): BackendOptions => ({
+const backendOptions = ({template, crossAgent}: SessionCreateOptions): BackendOptions => ({
   ...(template ? {template} : {}),
   crossAgent: crossAgent === true
 });
 /** An event as server-side consumers and the overview stream receive it. */
-export type PublishedEvent = {timestamp: number; status: AgentState['status']; event: AgentEvent};
-type AgentEntry = {
-  record: AgentRecord;
-  backend?: AgentBackend;
-  loading?: Promise<AgentBackend>;
+export type PublishedEvent = {timestamp: number; status: SessionState['status']; event: AgentEvent};
+type SessionEntry = {
+  record: SessionRecord;
+  backend?: SessionBackend;
+  loading?: Promise<SessionBackend>;
   unloading?: Promise<void>;
   /** Admitted session writes prevent replacement, but do not serialize prompts, steering or abort. */
   writes: number;
   /** Detail stream of the loaded backend: streamed text, timeline changes, tool output. */
-  feed?: AgentFeed;
+  feed?: SessionFeed;
   activity: ActivityTracker;
   dialogRequests: Map<string, AgentEvent>;
-  queue: AgentQueue;
+  queue: SessionQueue;
   streaming?: boolean;
   promptPending?: boolean;
   templateChanging?: boolean;
 };
 const toStringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
-const emptyQueue = (): AgentQueue => ({steering: [], followUp: []});
+const emptyQueue = (): SessionQueue => ({steering: [], followUp: []});
 /** A pending dialog blocks the run until a human answers it, which is a different wait than streaming. */
-const runStatus = (entry: AgentEntry, streaming: boolean): AgentState['status'] =>
+const runStatus = (entry: SessionEntry, streaming: boolean): SessionState['status'] =>
   entry.dialogRequests.size ? 'waiting_for_user' : streaming ? 'streaming' : 'idle';
-export class AgentManager {
-  private agents = new Map<string, AgentEntry>();
+export class Sessions {
+  private agents = new Map<string, SessionEntry>();
   private detailListeners = new Map<string, Set<(message: DetailMessage) => void>>();
   private globalListeners = new Set<(agentId: string, e: PublishedEvent) => void>();
   constructor(
@@ -408,7 +408,7 @@ export class AgentManager {
       cwd: string,
       sessionFile?: string,
       options?: BackendOptions
-    ) => AgentBackend | Promise<AgentBackend> = (id, cwd, sessionFile, options) =>
+    ) => SessionBackend | Promise<SessionBackend> = (id, cwd, sessionFile, options) =>
       createSdkBackend(id, cwd, sessionFile, options)
   ) {}
   private async resolveCwd(workspaceId: string, relativeCwd = '.') {
@@ -428,26 +428,26 @@ export class AgentManager {
     workspaceId: string,
     relativeCwd = '.',
     sessionFile?: string,
-    options: AgentCreateOptions = {}
+    options: SessionCreateOptions = {}
   ) {
     const cwd = await this.resolveCwd(workspaceId, relativeCwd);
     return this.createAt(cwd, {...options, workspaceId, sessionFile});
   }
   /** Create a workspace-independent Agent (a standalone scheduled run) rooted at a server-managed directory. */
-  async createStandalone(cwd: string, options: AgentCreateOptions & {sessionFile?: string} = {}) {
+  async createStandalone(cwd: string, options: SessionCreateOptions & {sessionFile?: string} = {}) {
     const actual = await this.ensureDirectory(cwd);
     return this.createAt(actual, options);
   }
   private async createAt(
     cwd: string,
-    options: AgentCreateOptions & {workspaceId?: string; sessionFile?: string}
+    options: SessionCreateOptions & {workspaceId?: string; sessionFile?: string}
   ) {
     const {workspaceId, sessionFile, template} = options,
       crossAgent = options.crossAgent === true;
     const id = `agent-${randomUUID()}`,
       backend = await this.factory(id, cwd, sessionFile, backendOptions({template, crossAgent})),
       now = new Date().toISOString();
-    const record: AgentRecord = {
+    const record: SessionRecord = {
       ...(await backend.getState()),
       ...(workspaceId ? {workspaceId} : {}),
       crossAgent,
@@ -490,11 +490,11 @@ export class AgentManager {
       await backend.dispose();
     }
   }
-  private connect(entry: AgentEntry, backend: AgentBackend) {
+  private connect(entry: SessionEntry, backend: SessionBackend) {
     entry.backend = backend;
     entry.feed?.close();
     const agentId = entry.record.agentId,
-      feed = new AgentFeed(
+      feed = new SessionFeed(
         () => backend.timeline(),
         message => {
           for (const listener of this.detailListeners.get(agentId) ?? []) listener(message);
@@ -526,14 +526,14 @@ export class AgentManager {
       if (activityChanged) this.publishActivity(entry);
     });
   }
-  private publishActivity(entry: AgentEntry) {
+  private publishActivity(entry: SessionEntry) {
     this.publish(entry, {type: 'activity_changed', activity: entry.activity.snapshot()});
   }
   /**
    * `lastActiveAt` orders the Agent list, and only the start of a run moves an Agent up: nothing
    * during or after the run, and not loading or viewing it, changes the order.
    */
-  private publish(entry: AgentEntry, event: AgentEvent) {
+  private publish(entry: SessionEntry, event: AgentEvent) {
     const record = entry.record,
       timestamp = Date.now();
     if (event.type === 'agent_start') record.lastActiveAt = new Date(timestamp).toISOString();
@@ -541,8 +541,8 @@ export class AgentManager {
     const item = {timestamp, status: record.status, event};
     for (const listener of this.globalListeners) listener(record.agentId, item);
   }
-  private attach(id: string, record: AgentRecord, backend: AgentBackend) {
-    const entry: AgentEntry = {
+  private attach(id: string, record: SessionRecord, backend: SessionBackend) {
+    const entry: SessionEntry = {
       record,
       backend,
       writes: 0,
@@ -553,7 +553,7 @@ export class AgentManager {
     this.connect(entry, backend);
     this.agents.set(id, entry);
   }
-  async restore(records: AgentRecord[]) {
+  async restore(records: SessionRecord[]) {
     for (const saved of records) {
       try {
         let cwd: string;
@@ -588,7 +588,7 @@ export class AgentManager {
   isLoaded(id: string) {
     return !!this.get(id).backend;
   }
-  private assertCurrent(entry: AgentEntry, backend?: AgentBackend) {
+  private assertCurrent(entry: SessionEntry, backend?: SessionBackend) {
     if (
       entry.unloading ||
       this.agents.get(entry.record.agentId) !== entry ||
@@ -599,7 +599,7 @@ export class AgentManager {
   /** All session mutations share admission. Replacement is exclusive; ordinary writes remain concurrent. */
   private async writeSession<T>(
     id: string,
-    action: (backend: AgentBackend, entry: AgentEntry) => Promise<T>
+    action: (backend: SessionBackend, entry: SessionEntry) => Promise<T>
   ) {
     const entry = this.get(id);
     this.assertCurrent(entry);
@@ -630,7 +630,7 @@ export class AgentManager {
           entry.record.sessionFile,
           backendOptions(entry.record)
         );
-        let state: AgentState;
+        let state: SessionState;
         try {
           state = await backend.getState();
           this.assertCurrent(entry);
@@ -728,10 +728,10 @@ export class AgentManager {
     const entry = this.get(id);
     return entry.backend ? this.writeSession(id, backend => backend.clearQueue()) : emptyQueue();
   }
-  async moveQueue(id: string, from: keyof AgentQueue, index: number, expected: string) {
+  async moveQueue(id: string, from: keyof SessionQueue, index: number, expected: string) {
     return this.writeSession(id, backend => backend.moveQueue(from, index, expected));
   }
-  snapshotState(id: string): AgentSnapshotState {
+  snapshotState(id: string): SessionSnapshot {
     const a = this.get(id);
     return {
       ...a.record,
@@ -855,7 +855,7 @@ export class AgentManager {
   async setTemplate(
     id: string,
     template: AgentTemplateSnapshot | undefined,
-    persist: (record: AgentRecord) => void
+    persist: (record: SessionRecord) => void
   ) {
     const entry = this.get(id);
     this.assertCurrent(entry);

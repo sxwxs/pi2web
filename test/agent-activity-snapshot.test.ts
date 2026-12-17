@@ -4,7 +4,7 @@ import {mkdtemp, mkdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 import {Check} from 'typebox/value';
@@ -35,7 +35,7 @@ async function setup({reloadGate}: {reloadGate?: Promise<void>} = {}) {
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('test', workspaceDir);
   const backends: ControlledBackend[] = [];
-  const agents = new AgentManager(workspaces, async (id, cwd) => {
+  const agents = new Sessions(workspaces, async (id, cwd) => {
     if (backends.length && reloadGate) await reloadGate;
     const backend = new ControlledBackend(id, cwd);
     backends.push(backend);
@@ -222,7 +222,7 @@ describe('authoritative activity state', () => {
     await agents.dispose(agent.agentId);
     publish({type: 'bash_execution_update', id: 'bash-1', delta: 'late output'});
     expect(agents.snapshotState(agent.agentId)).toMatchObject({status: 'unloaded', activity: idle});
-    const restored = new AgentManager(workspaces, () => {
+    const restored = new Sessions(workspaces, () => {
       throw Error('must remain unloaded');
     });
     await restored.restore([saved]);

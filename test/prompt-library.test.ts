@@ -9,7 +9,7 @@ import {parseFrontmatter} from '@earendil-works/pi-coding-agent';
 import {PromptTemplateStore, formatPromptTemplateFile} from '../src/prompt-templates.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 
 const source = readFileSync(new URL('../web/prompt-library.js', import.meta.url), 'utf8');
 const window = {} as any;
@@ -183,7 +183,7 @@ describe('prompt library API', () => {
       root = await temp('pi2web-library-ws-'),
       promptsDir = path.join(await temp('pi2web-agentdir-'), 'prompts');
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
     server = new RemotePiServer({
       port: 0,
       noAuth: true,

@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {Check} from 'typebox/value';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import type {BackendOptions} from '../src/sdk-backend.js';
 import {
   CROSS_AGENT_GUIDELINES,
@@ -61,7 +61,7 @@ async function setupServer() {
 
   const workspaces = new WorkspaceStore();
   const backends = new Map<string, {backend: ScriptedBackend; options?: BackendOptions}>();
-  const agents = new AgentManager(workspaces, (id, cwd, sessionFile, options) => {
+  const agents = new Sessions(workspaces, (id, cwd, sessionFile, options) => {
     const backend = new ScriptedBackend(id, cwd, sessionFile, options);
     backends.set(id, {backend, options});
     return backend;
@@ -169,7 +169,7 @@ describe('cross-agent communication', () => {
     await server.stop();
     const workspaces2 = new WorkspaceStore();
     const loaded: BackendOptions[] = [];
-    const agents2 = new AgentManager(workspaces2, (id, cwd, sessionFile, opts) => {
+    const agents2 = new Sessions(workspaces2, (id, cwd, sessionFile, opts) => {
       loaded.push(opts ?? {});
       return new ScriptedBackend(id, cwd, sessionFile, opts);
     });

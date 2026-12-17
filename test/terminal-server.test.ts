@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {TerminalManager, type PtyProcess} from '../src/terminals.js';
 
 class FakePty implements PtyProcess {
@@ -48,7 +48,7 @@ describe('terminal API', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     const workspaces = new WorkspaceStore(),
       workspace = workspaces.add('x', root),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd)),
+      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd)),
       ptys: FakePty[] = [];
     const terminals = new TerminalManager(workspaces, () => {
       const value = new FakePty();

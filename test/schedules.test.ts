@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {Check} from 'typebox/value';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {MailNotifier} from '../src/mail-notifier.js';
 import {computeNextRun, parseCronExpression, parseIntervalMs} from '../src/schedules.js';
 import schema from '../packages/protocol/websocket.schema.json' with {type: 'json'};
@@ -91,7 +91,7 @@ describe('scheduled agents', () => {
     await mkdir(wsDir, {recursive: true});
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
-    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, opts) => {
+    const agents = new Sessions(workspaces, (id, cwd, sessionFile, opts) => {
       const backend = new TrackingBackend(id, cwd, sessionFile, opts);
       backends.set(id, backend);
       return backend;
@@ -259,7 +259,7 @@ describe('scheduled agents', () => {
       port: 0,
       dataDir,
       workspaces: new WorkspaceStore(),
-      agents: new AgentManager(new WorkspaceStore(), (id, cwd) => new MockBackend(id, cwd)),
+      agents: new Sessions(new WorkspaceStore(), (id, cwd) => new MockBackend(id, cwd)),
       schedulerTickMs: 60_000
     });
     cleanups.push(async () => server.stop());
@@ -288,7 +288,7 @@ describe('scheduled agents', () => {
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
     let holdNext = false;
-    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, opts) => {
+    const agents = new Sessions(workspaces, (id, cwd, sessionFile, opts) => {
       const backend = new TrackingBackend(id, cwd, sessionFile, opts);
       if (holdNext) {
         backend.holdNextTurn();

@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WebSocket} from 'ws';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 
 let server: RemotePiServer | undefined;
@@ -21,7 +21,7 @@ const start = async () => {
     port: 0,
     dataDir,
     workspaces,
-    agents: new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd))
+    agents: new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd))
   });
   const auth = await server.auth.init(),
     address = await server.start();

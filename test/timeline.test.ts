@@ -7,7 +7,7 @@ import {
   pageTimeline,
   type TimelineEntry
 } from '../src/timeline.js';
-import {AgentFeed, type DetailMessage, type TimelineSource} from '../src/agent-feed.js';
+import {SessionFeed, type DetailMessage, type TimelineSource} from '../src/session-feed.js';
 
 let counter = 0;
 const message = (message: Record<string, unknown>): TimelineEntry => ({
@@ -155,7 +155,7 @@ describe('forkPoints', () => {
   });
 });
 
-describe('AgentFeed', () => {
+describe('SessionFeed', () => {
   function feed() {
     const entries: TimelineEntry[] = [];
     let sessionId = 's1';
@@ -165,7 +165,7 @@ describe('AgentFeed', () => {
         entries: () => [...entries]
       }),
       sent: DetailMessage[] = [],
-      agentFeed = new AgentFeed(source, message => sent.push(message));
+      agentFeed = new SessionFeed(source, message => sent.push(message));
     return {entries, sent, feed: agentFeed, switchSession: (id: string) => (sessionId = id)};
   }
 

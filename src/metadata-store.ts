@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import {chmodSync, mkdirSync, statSync} from 'node:fs';
 import path from 'node:path';
-import type {AgentRecord} from './agents.js';
+import type {SessionRecord} from './sessions.js';
 import type {AgentTemplateSnapshot} from './agent-templates.js';
 import type {Workspace} from './workspaces.js';
 import {METADATA_DB_FILE} from './paths.js';
@@ -56,7 +56,7 @@ const parseTemplate = (value: unknown): AgentTemplateSnapshot | undefined => {
 /** SQLite-backed pi2web metadata. Pi conversation JSONL files remain the source of truth. */
 export class MetadataStore {
   private db?: Database.Database;
-  private pendingAgents = new Map<string, AgentRecord>();
+  private pendingAgents = new Map<string, SessionRecord>();
   private archivedAgents = new Set<string>();
   private flushTimer?: ReturnType<typeof setTimeout>;
   constructor(private readonly dataDir: string) {}
@@ -260,7 +260,7 @@ export class MetadataStore {
       )
       .run(workspace.id, workspace.label, workspace.rootPath, asTime(workspace.createdAt));
   }
-  listAgents(): AgentRecord[] {
+  listAgents(): SessionRecord[] {
     return (
       this.database
         .prepare('SELECT * FROM agents WHERE archived_at IS NULL ORDER BY last_active_at DESC,id DESC')
@@ -279,7 +279,7 @@ export class MetadataStore {
       lastActiveAt: new Date(row.last_active_at).toISOString()
     }));
   }
-  private writeAgent(record: AgentRecord, archivedAt: number | null) {
+  private writeAgent(record: SessionRecord, archivedAt: number | null) {
     this.database
       .prepare(
         // Ordinary state/index writes must not overwrite the conversation's template snapshot.
@@ -301,13 +301,13 @@ export class MetadataStore {
         archivedAt
       );
   }
-  saveAgent(record: AgentRecord) {
+  saveAgent(record: SessionRecord) {
     if (this.archivedAgents.has(record.agentId)) return;
     this.pendingAgents.delete(record.agentId);
     this.writeAgent(record, null);
   }
   /** Commit the validated pre-conversation choice and its session identity together. */
-  commitAgentTemplate(record: AgentRecord) {
+  commitAgentTemplate(record: SessionRecord) {
     this.database.transaction(() => {
       const updated = this.database
         .prepare('UPDATE agents SET template=? WHERE id=? AND archived_at IS NULL')
@@ -317,12 +317,12 @@ export class MetadataStore {
     })();
     this.pendingAgents.delete(record.agentId);
   }
-  scheduleAgent(record: AgentRecord) {
+  scheduleAgent(record: SessionRecord) {
     if (this.archivedAgents.has(record.agentId)) return;
     this.pendingAgents.set(record.agentId, {...record});
     if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 1000);
   }
-  archiveAgent(record: AgentRecord) {
+  archiveAgent(record: SessionRecord) {
     this.archivedAgents.add(record.agentId);
     this.pendingAgents.delete(record.agentId);
     this.writeAgent(record, Date.now());
@@ -335,7 +335,7 @@ export class MetadataStore {
     if (!this.pendingAgents.size) return;
     const records = [...this.pendingAgents.values()];
     this.pendingAgents.clear();
-    this.database.transaction((items: AgentRecord[]) => {
+    this.database.transaction((items: SessionRecord[]) => {
       for (const item of items) this.writeAgent(item, null);
     })(records);
   }
@@ -377,7 +377,7 @@ export class MetadataStore {
         if (!paths.has(row.session_file)) remove.run(row.session_file);
     })();
   }
-  upsertSessionFromAgent(record: AgentRecord, summary: SessionSummary) {
+  upsertSessionFromAgent(record: SessionRecord, summary: SessionSummary) {
     const sessionFile = typeof summary.sessionFile === 'string' ? summary.sessionFile : record.sessionFile;
     if (!sessionFile) return;
     let size = 0,

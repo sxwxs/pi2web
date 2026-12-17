@@ -14,7 +14,7 @@ import {
   getCurrentTools
 } from '@earendil-works/pi-ai';
 import {ModelRuntime, SettingsManager} from '@earendil-works/pi-coding-agent';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import {MetadataStore} from '../src/metadata-store.js';
 import {RemotePiServer} from '../src/server.js';
 import {UnseenResults} from '../src/unseen-results.js';
@@ -162,7 +162,7 @@ async function serviceHarness(options: {enabled?: boolean; factory?: Conversatio
   await mkdir(path.join(dir, 'w'));
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('w', path.join(dir, 'w'));
-  const agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+  const agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
   const metadata = new MetadataStore(path.join(dir, 'data'));
   metadata.init();
   cleanups.push(() => metadata.close());
@@ -540,7 +540,7 @@ describe('archiving an Agent', () => {
     const workspaces = new WorkspaceStore(),
       workspace = workspaces.add('w', path.join(dir, 'w'));
     let backend!: ControlledBackend;
-    const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+    const agents = new Sessions(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
     const fake = fakeConversations();
     const server = new RemotePiServer({
       port: 0,
@@ -580,7 +580,7 @@ describe('calls over the WebSocket', () => {
     const workspaces = new WorkspaceStore(),
       workspace = workspaces.add('w', path.join(dir, 'w'));
     let backend!: ControlledBackend;
-    const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+    const agents = new Sessions(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
     const fake = fakeConversations();
     const server = new RemotePiServer({
       port: 0,

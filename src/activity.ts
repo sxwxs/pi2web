@@ -1,4 +1,4 @@
-import type {AgentEvent} from './agents.js';
+import type {AgentEvent} from './sessions.js';
 
 /** What the Agent's current run is doing right now. Times are server epoch milliseconds. */
 export type ActivityPhase =

@@ -14,7 +14,7 @@ import {
   type ToolDefinition
 } from '@earendil-works/pi-coding-agent';
 import {SdkBackend} from '../src/sdk-backend.js';
-import type {AgentEvent} from '../src/agents.js';
+import type {AgentEvent} from '../src/sessions.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

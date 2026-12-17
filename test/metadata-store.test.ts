@@ -3,7 +3,7 @@ import {mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {MetadataStore} from '../src/metadata-store.js';
-import type {AgentRecord} from '../src/agents.js';
+import type {SessionRecord} from '../src/sessions.js';
 
 const stores: MetadataStore[] = [];
 afterEach(() => {
@@ -16,7 +16,7 @@ const open = async () => {
   stores.push(store);
   return {dir, store};
 };
-const agent = (id: string, workspaceId: string, lastActiveAt: string): AgentRecord => ({
+const agent = (id: string, workspaceId: string, lastActiveAt: string): SessionRecord => ({
   agentId: id,
   workspaceId,
   sessionId: `session-${id}`,

@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import type {MetadataStore} from '../metadata-store.js';
 import type {UnseenResult, UnseenResults} from '../unseen-results.js';
 import type {ReadSessionInput} from '../cross-agent/service.js';
@@ -98,7 +98,7 @@ type Call = {
 };
 
 export type AgentCallDeps = {
-  agents: AgentManager;
+  agents: Sessions;
   unseen: UnseenResults;
   metadata: MetadataStore;
   callsDir: string;

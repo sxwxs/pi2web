@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocketServer, WebSocket} from 'ws';
 import {AuthStore} from './auth.js';
 import {WorkspaceStore, type Workspace} from './workspaces.js';
-import {AgentManager} from './agents.js';
+import {Sessions} from './sessions.js';
 import {createSdkBackend} from './sdk-backend.js';
 import {TerminalManager} from './terminals.js';
 import {MetadataStore} from './metadata-store.js';
@@ -38,9 +38,9 @@ import {
 } from './http/utils.js';
 import {serveWebAsset} from './http/web-assets.js';
 import {LoginLimiter} from './http/login-limiter.js';
-import {handleAgentSocket, PROTOCOL_VERSION} from './ws/agent-socket.js';
+import {handleSessionSocket, PROTOCOL_VERSION} from './ws/session-socket.js';
 import {handleTerminalSocket} from './ws/terminal-socket.js';
-import {handleAgentRoutes} from './http/agent-routes.js';
+import {handleSessionRoutes} from './http/session-routes.js';
 import {handleMailSettingsRoutes} from './http/mail-settings-routes.js';
 import {handleWorkspaceRoutes} from './http/workspace-routes.js';
 import {handleSystemPromptRoutes} from './http/system-prompt-routes.js';
@@ -52,7 +52,7 @@ export type ServerOptions = {
   allowInsecureNoAuth?: boolean;
   dataDir?: string;
   workspaces?: WorkspaceStore;
-  agents?: AgentManager;
+  agents?: Sessions;
   terminals?: TerminalManager;
   voice?: VoiceManager;
   sessionNamer?: SessionNamer;
@@ -79,7 +79,7 @@ export class RemotePiServer {
   wss: WebSocketServer;
   auth: AuthStore;
   workspaces: WorkspaceStore;
-  agents: AgentManager;
+  agents: Sessions;
   terminals: TerminalManager;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
@@ -131,7 +131,7 @@ export class RemotePiServer {
     this.mailNotifier = options.mailNotifier;
     this.agents =
       options.agents ??
-      new AgentManager(this.workspaces, (agentId, cwd, sessionFile, backendOptions) =>
+      new Sessions(this.workspaces, (agentId, cwd, sessionFile, backendOptions) =>
         // Every Agent can turn cross-agent communication on, so every session gets the (inactive) tools.
         createSdkBackend(agentId, cwd, sessionFile, {
           ...backendOptions,
@@ -197,7 +197,7 @@ export class RemotePiServer {
           decodeURIComponent(match[1])
         );
       else
-        handleAgentSocket(
+        handleSessionSocket(
           {
             agents: this.agents,
             drafts: this.drafts,
@@ -758,7 +758,7 @@ export class RemotePiServer {
         body: () => readJsonBody(req),
         binaryBody: () => readBinaryBody(req)
       };
-      if (await handleAgentRoutes(agentContext, req, res, u, parts)) return;
+      if (await handleSessionRoutes(agentContext, req, res, u, parts)) return;
       return json(res, 404, {error: {code: 'NOT_FOUND', message: 'Not found', requestId}});
     } catch (e) {
       const x = e as any;

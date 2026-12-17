@@ -1,7 +1,7 @@
 import {existsSync, realpathSync} from 'node:fs';
 import path from 'node:path';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
-import type {AgentManager, AgentRecord} from '../agents.js';
+import type {Sessions, SessionRecord} from '../sessions.js';
 import type {AgentTemplateStore} from '../agent-templates.js';
 import type {MetadataStore} from '../metadata-store.js';
 import type {Workspace, WorkspaceStore} from '../workspaces.js';
@@ -12,7 +12,7 @@ import {clipSummaryField} from '../voice.js';
 import type {WatchHub, WatchView} from './watch-hub.js';
 
 export type CrossAgentServiceDeps = {
-  agents: AgentManager;
+  agents: Sessions;
   workspaces: WorkspaceStore;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
@@ -95,7 +95,7 @@ const invalid = (message: string) => Object.assign(new Error(message), {code: 'I
  * Agents with cross-agent communication on do not message, control or watch each other, so two of them
  * cannot keep waking each other up. Every Agent they create has it off.
  */
-export function assertReachable(target: AgentRecord, action: 'message' | 'control' | 'watch') {
+export function assertReachable(target: SessionRecord, action: 'message' | 'control' | 'watch') {
   if (target.crossAgent)
     throw invalid(
       `Cannot ${action} agent ${target.agentId}: it has cross-agent communication on. Ask the user to do it instead.`
@@ -440,7 +440,7 @@ export class CrossAgentService {
   async createWorker(
     callerId: string,
     input: CreateWorkerInput
-  ): Promise<{agent: AgentRecord; watch?: WatchView}> {
+  ): Promise<{agent: SessionRecord; watch?: WatchView}> {
     let workspace: Workspace | undefined;
     let relativeCwd = input.relativeCwd ?? '.';
 

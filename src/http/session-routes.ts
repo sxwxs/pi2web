@@ -1,6 +1,6 @@
 import type http from 'node:http';
 import {listMcpServers, setMcpServerEnabled} from '../mcp.js';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import type {MetadataStore} from '../metadata-store.js';
 import type {AgentTemplateStore} from '../agent-templates.js';
 import type {Workspace, WorkspaceStore} from '../workspaces.js';
@@ -9,8 +9,8 @@ import type {SottoSttService} from '../sotto-stt.js';
 import type {SessionNamer} from '../session-namer.js';
 import {json} from './utils.js';
 
-export type AgentRouteContext = {
-  agents: AgentManager;
+export type SessionRouteContext = {
+  agents: Sessions;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
   workspaces: WorkspaceStore;
@@ -29,8 +29,8 @@ export type AgentRouteContext = {
 };
 
 /** Handles `/api/v1/agents/**`. Returns undefined when the request is not an Agent route. */
-export async function handleAgentRoutes(
-  ctx: AgentRouteContext,
+export async function handleSessionRoutes(
+  ctx: SessionRouteContext,
   req: http.IncomingMessage,
   res: http.ServerResponse,
   u: URL,

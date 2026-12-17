@@ -2,7 +2,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {EventEmitter} from 'node:events';
 import {createAgentSession, SessionManager, type ExtensionUIContext} from '@earendil-works/pi-coding-agent';
 import {SdkBackend} from '../src/sdk-backend.js';
-import type {AgentEvent} from '../src/agents.js';
+import type {AgentEvent} from '../src/sessions.js';
 
 vi.mock('@earendil-works/pi-coding-agent', async importOriginal => ({
   ...(await importOriginal<typeof import('@earendil-works/pi-coding-agent')>()),

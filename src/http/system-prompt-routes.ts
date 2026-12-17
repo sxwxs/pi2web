@@ -1,5 +1,5 @@
 import type http from 'node:http';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import {
   readPiPromptFiles,
   writePiPromptFile,
@@ -11,7 +11,7 @@ import {json} from './utils.js';
 import {STARTER_AGENT_TEMPLATES} from '../cross-agent/templates.js';
 
 export type SystemPromptRouteContext = {
-  agents: AgentManager;
+  agents: Sessions;
   templates: AgentTemplateStore;
   body(): Promise<any>;
 };

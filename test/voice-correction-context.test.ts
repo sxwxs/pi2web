@@ -7,7 +7,7 @@ import {
   voiceCorrectionContext,
   VOICE_CORRECTION_CONTEXT_LIMITS
 } from '../src/voice-correction-context.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 import {RemotePiServer} from '../src/server.js';
 import type {TimelineEntry} from '../src/timeline.js';
@@ -152,7 +152,7 @@ describe('current-branch context API', () => {
         return {cancelled: false};
       }
     }
-    const agents = new AgentManager(workspaces, (id, cwd) => {
+    const agents = new Sessions(workspaces, (id, cwd) => {
       const backend = new ContextBackend(id, cwd);
       if (backends.length) backend.currentBranch = [message('other', 'user', 'OTHER_AGENT_SECRET')];
       backends.push(backend);

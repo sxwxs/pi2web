@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import WebSocket from 'ws';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 import {UnseenResults} from '../src/unseen-results.js';
@@ -90,7 +90,7 @@ async function serverWithAgent() {
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('test', workspaceDir);
   let backend!: ControlledBackend;
-  const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+  const agents = new Sessions(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
   const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
   const {token} = await server.auth.init(),
     address = await server.start();

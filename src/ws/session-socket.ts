@@ -1,7 +1,7 @@
 import {WebSocket} from 'ws';
 import {randomUUID} from 'node:crypto';
-import type {AgentManager} from '../agents.js';
-import type {DetailMessage} from '../agent-feed.js';
+import type {Sessions} from '../sessions.js';
+import type {DetailMessage} from '../session-feed.js';
 import type {DraftHub} from '../drafts.js';
 import type {SessionNamer} from '../session-namer.js';
 import type {VoiceManager} from '../voice.js';
@@ -12,7 +12,7 @@ import type {UnseenResults} from '../unseen-results.js';
 import type {AgentCallService} from '../agent-calls/service.js';
 
 export type AgentSocketContext = {
-  agents: AgentManager;
+  agents: Sessions;
   drafts: DraftHub;
   watchHub?: WatchHub;
   schedules?: ScheduleManager;
@@ -70,7 +70,7 @@ const BATCH_WINDOW_MS = 100;
  * Nothing is replayed: on (re)connect a client gets current state again. HTTP serves only what
  * never changes: older timeline pages and item bodies.
  */
-export function handleAgentSocket(ctx: AgentSocketContext, ws: WebSocket) {
+export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
   ctx.clients.add(ws);
   /** Owner identity for the call this socket answers. */
   const socketId = randomUUID();

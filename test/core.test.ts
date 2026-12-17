@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {AuthStore} from '../src/auth.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {TerminalManager, type PtyProcess} from '../src/terminals.js';
 import {EventEmitter} from 'node:events';
 const temp = () => mkdtemp(path.join(tmpdir(), 'remote-pi-'));
@@ -201,7 +201,7 @@ describe('agent manager', () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      m = new AgentManager(ws, (id, cwd) => new MockBackend(id, cwd));
+      m = new Sessions(ws, (id, cwd) => new MockBackend(id, cwd));
     const a = await m.create(w.id);
     const received: any[] = [],
       details: any[] = [];
@@ -267,12 +267,12 @@ describe('agent manager', () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      source = new AgentManager(ws, (id, cwd) => new MockBackend(id, cwd)),
+      source = new Sessions(ws, (id, cwd) => new MockBackend(id, cwd)),
       saved = await source.create(w.id);
     await source.setSessionName(saved.agentId, 'Persisted Agent Name');
     const persisted = {...source.get(saved.agentId).record};
     let starts = 0;
-    const restored = new AgentManager(ws, (id, cwd, session) => {
+    const restored = new Sessions(ws, (id, cwd, session) => {
       starts++;
       return new MockBackend(id, cwd, session);
     });
@@ -290,7 +290,7 @@ describe('agent manager', () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      m = new AgentManager(ws, (id, cwd) => new MockBackend(id, cwd)),
+      m = new Sessions(ws, (id, cwd) => new MockBackend(id, cwd)),
       a = await m.create(w.id);
     m.get(a.agentId).record.status = 'streaming';
     await expect(m.archive(a.agentId)).rejects.toMatchObject({code: 'AGENT_ACTIVE'});
@@ -300,7 +300,7 @@ describe('agent manager', () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      m = new AgentManager(ws, (id, cwd, session) => {
+      m = new Sessions(ws, (id, cwd, session) => {
         const backend = new MockBackend(id, cwd, session);
         backend.fork = async () => ({sessionFile: path.join(root, 'fork.jsonl'), selectedText: 'edit me'});
         return backend;
