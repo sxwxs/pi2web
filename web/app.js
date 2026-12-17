@@ -4496,7 +4496,8 @@
 
   /**
    * Cross-agent communication: the Agent sees the pi2web_* tools. It can change at any time; a running
-   * turn gets the tools from its next model request. The list follows the backend's cross_agent_changed.
+   * turn gets the tools from its next model request. The list follows the backend's cross_agent_changed,
+   * also for a change made here: a late response must not undo a newer change from another device.
    */
   async function toggleCrossAgent(agent) {
     const enabled = !agent.crossAgent;
@@ -4505,7 +4506,6 @@
     } catch (error) {
       return toast(error.message);
     }
-    setAgentCrossAgent(agent.agentId, enabled);
     const running = ['starting', 'streaming', 'waiting_for_user'].includes(agent.status);
     toast(
       enabled
