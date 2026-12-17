@@ -9,6 +9,12 @@ const timelineSource = source.slice(
   source.indexOf('  function extensionRequest(')
 );
 
+/**
+ * Where cards start in the transcript's content, by item id. A card without a place sits at the end of
+ * the content, like a short last message.
+ */
+let layout = new Map<string, number>();
+
 /** Just enough of the DOM for the transcript code. */
 class Element {
   id = '';
@@ -115,9 +121,17 @@ class Element {
   querySelector(selector: string) {
     return this.querySelectorAll(selector)[0];
   }
+  /** The transcript is the root at the top of the viewport; its content moves with its scroll position. */
+  getBoundingClientRect() {
+    let root: Element = this;
+    while (root.parent) root = root.parent;
+    if (root === this) return {top: 0};
+    return {top: (layout.get(this.dataset.itemId) ?? root.scrollHeight) - root.scrollTop};
+  }
 }
 
 function setup(olderPages: any[] = []) {
+  layout = new Map();
   const messages = new Element(),
     jump = Object.assign(new Element(), {hidden: true, textContent: '↓ 最新'}); // As in index.html.
   const state: any = {
@@ -146,7 +160,7 @@ function setup(olderPages: any[] = []) {
     showUncertainSend = vi.fn(),
     markViewedSeen = vi.fn();
   const api = runInNewContext(
-    `${timelineSource}\n({loadTimeline, handleDetail, addCard, refreshToolCards, followLatest, onMessagesScroll, onMessagesResize})`,
+    `${timelineSource}\n({loadTimeline, reconnectTimeline, handleDetail, addCard, refreshToolCards, followLatest, onMessagesScroll, onMessagesResize})`,
     {
       state,
       $: (id: string) => (id === 'jumpToLatest' ? jump : messages),
@@ -522,5 +536,144 @@ describe('following the newest output', () => {
     ui.grow();
     ui.loadTimeline(ui.state.agent, false);
     expect(ui.messages.scrollTop).toBe(900);
+  });
+});
+
+describe('opening a Session at its last message', () => {
+  const reply = {id: 'e4', kind: 'assistant', size: 5, body: 'Done.'};
+  /** A transcript much taller than its view whose last message starts at `top`. */
+  const tall = (top: number, scrollHeight = 2000) => {
+    const ui = setup();
+    ui.messages.clientHeight = 400;
+    ui.messages.scrollHeight = scrollHeight;
+    layout.set('e4', top);
+    return ui;
+  };
+
+  it('expands the last message and shows it from where it starts', () => {
+    const ui = tall(1200);
+    ui.open([user, call, result, reply]);
+    expect(ui.card('e4').open).toBe(true);
+    expect(ui.card('e1').open).toBe(false);
+    expect(ui.messages.scrollTop).toBe(1192); // A little above the card.
+    // Its end is below the view: no following, and the jump button leads there.
+    expect(ui.state.followOutput).toBe(false);
+    expect(ui.jump.hidden).toBe(false);
+    expect(ui.jump.textContent).toBe('↓ 最新');
+  });
+
+  it('stays at the end when the last message fits there', () => {
+    const ui = tall(1900);
+    ui.open([user, reply]);
+    expect(ui.messages.scrollTop).toBe(1600);
+    expect(ui.state.followOutput).toBe(true);
+  });
+
+  /** Reopened from its cached copy, which ends with `reply`; the snapshot brings a newer reply. */
+  const reopened = () => {
+    const ui = tall(1200);
+    ui.open([user, reply]);
+    ui.state.timeline = null;
+    ui.messages.scrollTop = 0;
+    ui.loadTimeline(ui.state.agent);
+    expect(ui.card('e4').open).toBe(true); // The cached last message, at once.
+    expect(ui.messages.scrollTop).toBe(1192);
+    layout.set('e6', 1500);
+    const snapshot = () =>
+      ui.detail({
+        type: 'focus_state',
+        page: {
+          items: [user, reply, {id: 'e6', kind: 'assistant', size: 10, body: 'Also done.'}],
+          total: 3,
+          start: 0,
+          hasMore: false
+        },
+        live: null
+      });
+    return {...ui, snapshot};
+  };
+
+  it('moves on to the newer last message the snapshot brings', () => {
+    const ui = reopened();
+    ui.snapshot();
+    expect(ui.card('e6').open).toBe(true);
+    expect(ui.messages.scrollTop).toBe(1492);
+  });
+
+  it('leaves a reader who scrolled the cached copy where they are when the snapshot arrives', () => {
+    const ui = reopened();
+    ui.messages.scrollTop = 300;
+    ui.onMessagesScroll();
+    ui.snapshot();
+    expect(ui.messages.scrollTop).toBe(300);
+    expect(ui.card('e6').open).toBe(true);
+  });
+
+  it('keeps a streamed reply expanded once it is recorded, and folds thinking away', () => {
+    const ui = setup();
+    ui.open([user]);
+    ui.detail({type: 'delta', kind: 'thinking', delta: 'pondering'});
+    ui.detail({type: 'delta', kind: 'text', delta: 'Hello'});
+    ui.detail({
+      type: 'items',
+      clearLive: true,
+      items: [
+        {id: 'e5.0', kind: 'thinking', size: 9, body: 'pondering'},
+        {id: 'e5.1', kind: 'assistant', size: 5, body: 'Hello'}
+      ]
+    });
+    expect(ui.card('e5.1').open).toBe(true);
+    expect(ui.card('e5.0').open).toBe(false);
+  });
+
+  it('still reveals a Session opened before its socket connected, as when the page loads', () => {
+    const ui = tall(1200);
+    ui.sendFocus.mockReturnValue(false);
+    ui.loadTimeline(ui.state.agent);
+    expect(ui.messages.textContent).toBe('等待连接 backend…');
+    ui.sendFocus.mockReturnValue(true);
+    ui.reconnectTimeline(ui.state.agent);
+    expect(ui.sendFocus).toHaveBeenLastCalledWith(true);
+    ui.detail({
+      type: 'focus_state',
+      page: {items: [user, reply], total: 2, start: 0, hasMore: false},
+      live: null
+    });
+    expect(ui.messages.scrollTop).toBe(1192);
+    // Once open, a reconnect reloads it and the reader keeps their place.
+    ui.messages.scrollTop = 300;
+    ui.onMessagesScroll();
+    ui.reconnectTimeline(ui.state.agent);
+    expect(ui.messages.scrollTop).toBe(300);
+    ui.detail({
+      type: 'focus_state',
+      page: {items: [user, reply], total: 2, start: 0, hasMore: false},
+      live: null
+    });
+    expect(ui.messages.scrollTop).toBe(300);
+  });
+
+  it('follows the output of a running Agent instead', () => {
+    const ui = tall(1200);
+    ui.running('c1');
+    ui.open([user, reply]);
+    expect(ui.card('e4').open).toBe(true);
+    expect(ui.messages.scrollTop).toBe(1600);
+    expect(ui.state.followOutput).toBe(true);
+  });
+
+  it('keeps the reader in place through later snapshots', () => {
+    const ui = tall(1200);
+    ui.open([user, reply]);
+    ui.messages.scrollTop = 300;
+    ui.onMessagesScroll();
+    ui.detail({type: 'timeline_reset'});
+    ui.detail({
+      type: 'focus_state',
+      page: {items: [user, reply], total: 2, start: 0, hasMore: false},
+      live: null
+    });
+    expect(ui.messages.scrollTop).toBe(300);
+    expect(ui.card('e4').open).toBe(true);
   });
 });

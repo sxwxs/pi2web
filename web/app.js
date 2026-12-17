@@ -2568,6 +2568,7 @@
       box.replaceChildren(fragment);
       timeline.items = [...page.items];
       if (!page.items.length) box.innerHTML = '<div class="empty">尚无消息</div>';
+      else expandLastMessage(timeline);
     }
     timeline.start = page.start;
     updateMessageHistoryControl();
@@ -2597,7 +2598,9 @@
       lastCallEntry: null,
       items: [],
       start: 0,
-      ready: false
+      ready: false,
+      // Opening the Agent, not a reconnect: its first snapshot shows the last message.
+      reveal: jumpToLatest
     };
     state.timeline = timeline;
     discardStreams();
@@ -2612,6 +2615,43 @@
     else box.scrollTop = top;
     if (!sendFocus(true) && !cached) box.innerHTML = '<div class="empty">等待连接 backend…</div>';
     for (const text of state.uncertainSends.get(agent.agentId) || []) showUncertainSend(agent.agentId, text);
+    if (cached && jumpToLatest) revealLastMessage(timeline);
+  }
+  /** The socket (re)connected: reload what may have changed while it was down. */
+  function reconnectTimeline(agent) {
+    // An Agent opened while disconnected is still waiting for its first snapshot: just ask for it.
+    if (state.timeline?.agentId === agent.agentId && state.timeline.reveal) sendFocus(true);
+    else loadTimeline(agent, false);
+  }
+
+  // ---- The last message is shown expanded (user and assistant bodies always come with the timeline).
+  // Opening a Session shows it from where it starts, so what was said last is read from its beginning,
+  // not from its end. While the Agent runs, the view follows its output instead.
+  const REVEAL_GAP = 8;
+  function lastMessageCard(timeline) {
+    for (let i = timeline.items.length - 1; i >= 0; i--) {
+      const item = timeline.items[i];
+      if (item.kind === 'user' || item.kind === 'assistant') return timeline.cards.get(item.id);
+    }
+    return undefined;
+  }
+  function expandLastMessage(timeline) {
+    const card = lastMessageCard(timeline);
+    if (card) card.details.open = true;
+  }
+  function revealLastMessage(timeline) {
+    const box = $('messages'),
+      card = lastMessageCard(timeline);
+    if (!card || state.activities.get(timeline.agentId)?.run) followLatest(true);
+    else {
+      box.scrollTop +=
+        card.details.getBoundingClientRect().top - box.getBoundingClientRect().top - REVEAL_GAP;
+      state.messagesScrollTop = box.scrollTop;
+      // A message taller than the view leaves the end below it, where the jump button leads.
+      setFollowOutput(box.scrollHeight - box.clientHeight - box.scrollTop <= 1);
+    }
+    // Where the reader was left; see showSnapshot.
+    timeline.revealedTop = box.scrollTop;
   }
   /** Ask for a new snapshot, e.g. when the branch changed. */
   function refocus() {
@@ -2620,7 +2660,13 @@
     sendFocus(true);
   }
   function showSnapshot(message) {
-    const timeline = state.timeline;
+    const timeline = state.timeline,
+      // Opening shows the last message, unless the reader has scrolled the cached copy shown before.
+      // Read before the snapshot replaces the transcript, which may move the position.
+      reveal =
+        timeline.reveal &&
+        (timeline.revealedTop === undefined || $('messages').scrollTop === timeline.revealedTop);
+    timeline.reveal = false;
     timeline.sessionId = message.sessionId;
     timeline.snapshots = (timeline.snapshots || 0) + 1;
     renderTimelinePage(message.page, false);
@@ -2630,8 +2676,9 @@
     for (const text of state.uncertainSends.get(message.agentId) || [])
       showUncertainSend(message.agentId, text);
     saveTimelineCache();
+    if (reveal) revealLastMessage(timeline);
     // A reconnect or branch switch re-renders; a reader scrolled up keeps their place.
-    if (state.followOutput) followLatest();
+    else if (state.followOutput) followLatest();
     // Now the latest result is on screen.
     markViewedSeen();
   }
@@ -2701,6 +2748,9 @@
     if (calls.length) timeline.lastCallEntry = entryOf(calls[calls.length - 1].id);
     placeItems(message.items, box);
     timeline.items.push(...message.items);
+    // A reply stays expanded once recorded, as it was while it streamed.
+    for (const item of message.items)
+      if (item.kind === 'assistant') timeline.cards.get(item.id).details.open = true;
     // Older calls without a result are no longer the newest: they did not finish.
     if (calls.length) refreshToolCards(timeline.agentId);
     saveTimelineCache();
@@ -3790,7 +3840,7 @@
       // Nothing is replayed: refocus and reload what may have changed while disconnected.
       backend.focused = undefined;
       if (state.selectedKind === 'agent' && state.agent?.backendId === backend.id)
-        loadTimeline(state.agent, false);
+        reconnectTimeline(state.agent);
       else sendFocus();
     };
     ws.onmessage = event => {
