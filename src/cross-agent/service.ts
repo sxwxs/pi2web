@@ -159,6 +159,8 @@ export class CrossAgentService {
       if (input.workspaceId && record.workspaceId !== input.workspaceId) return false;
       return !cwd || record.cwd.toLowerCase().startsWith(cwd.toLowerCase());
     });
+    // Open sessions are listed from memory, with live state. The index has their files too (the caller's
+    // among them), so it is asked only for the others, before its limit applies.
     const openIds = new Set(this.deps.sessions.list().map(record => record.sessionId));
     const isListed = (record: SessionRecord) =>
       input.open !== false &&
@@ -176,9 +178,10 @@ export class CrossAgentService {
         query: query || undefined,
         workspaceId: input.workspaceId,
         cwd,
-        limit
+        limit,
+        excludeIds: openIds
       }))
-        if (!openIds.has(file.id) && file.id !== callerId) results.set(file.id, this.fileView(file));
+        results.set(file.id, this.fileView(file));
 
     if (input.includeContent && query) {
       // A bounded scan of the most recent sessions in scope, yielding between files so large JSONL
@@ -193,8 +196,7 @@ export class CrossAgentService {
           })),
         ...(listsFiles
           ? this.deps.metadata
-              .searchSessionFiles({workspaceId: input.workspaceId, cwd, limit: 60})
-              .filter(file => !openIds.has(file.id) && file.id !== callerId)
+              .searchSessionFiles({workspaceId: input.workspaceId, cwd, limit: 60, excludeIds: openIds})
               .map(file => ({id: file.id, path: file.path, view: () => this.fileView(file)}))
           : [])
       ];

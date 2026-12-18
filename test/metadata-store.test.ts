@@ -150,6 +150,10 @@ describe('SQLite metadata store', () => {
       }
     ]);
     expect(store.listSessionFiles(dir, 1)).toMatchObject([{id: 'second', messageCount: 2}]);
+    // Excluded sessions (the open ones) do not use up the limit.
+    expect(store.searchSessionFiles({limit: 1, excludeIds: new Set(['second'])})).toMatchObject([
+      {id: 'first'}
+    ]);
     expect(store.hasSessionFile(dir, first)).toBe(true);
   });
 

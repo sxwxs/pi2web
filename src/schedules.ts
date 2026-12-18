@@ -22,6 +22,7 @@ import {assistantText, clipSummaryField} from './voice.js';
  */
 export type ScheduleKind = 'cron' | 'interval' | 'once';
 export type ScheduleNotifyMode = 'none' | 'mail' | 'session';
+const NOTIFY_MODES: readonly string[] = ['none', 'mail', 'session'] satisfies ScheduleNotifyMode[];
 export type ScheduleRunStatus = 'running' | 'completed' | 'error' | 'aborted' | 'timed_out' | 'skipped';
 
 export const DEFAULT_SCHEDULE_TIMEOUT_SECONDS = 1800;
@@ -1025,8 +1026,7 @@ export class ScheduleManager {
     )
       throw invalid(`timeoutSeconds must be an integer between 0 and ${MAX_SCHEDULE_TIMEOUT_SECONDS}`);
     const notifyMode: ScheduleNotifyMode = input.notifyMode ?? 'none';
-    if (!['none', 'mail', 'session'].includes(notifyMode))
-      throw invalid('notifyMode must be none, mail, or session');
+    if (!NOTIFY_MODES.includes(notifyMode)) throw invalid('notifyMode must be none, mail, or session');
     const notifySessionId =
       notifyMode === 'session' && typeof input.notifySessionId === 'string' && input.notifySessionId.trim()
         ? input.notifySessionId.trim()
@@ -1089,7 +1089,8 @@ export class ScheduleManager {
         row.timeout_seconds === undefined || row.timeout_seconds === null
           ? DEFAULT_SCHEDULE_TIMEOUT_SECONDS
           : Number(row.timeout_seconds),
-      notifyMode: row.notify_mode ?? 'none',
+      // A mode this version no longer has (such as 'orchestrator') notifies no one.
+      notifyMode: NOTIFY_MODES.includes(row.notify_mode) ? row.notify_mode : 'none',
       ...(row.notify_orchestrator_id ? {notifySessionId: row.notify_orchestrator_id} : {}),
       historyDir: this.historyDir(row.id),
       nextRunAt: iso(row.next_run_at),

@@ -448,11 +448,22 @@ export class MetadataStore {
   }
   /** Search indexed session files across all Workspaces (or narrowed by workspace/cwd/query). */
   searchSessionFiles(
-    options: {query?: string; workspaceId?: string; cwd?: string; limit?: number} = {}
+    options: {
+      query?: string;
+      workspaceId?: string;
+      cwd?: string;
+      limit?: number;
+      /** Sessions to leave out, such as the open ones, before the limit applies. */
+      excludeIds?: Iterable<string>;
+    } = {}
   ): SessionFileRow[] {
     const escapeLike = (value: string) => value.replace(/[\\%_]/g, '\\$&');
     const where = ['archived_at IS NULL'],
       params: unknown[] = [];
+    if (options.excludeIds) {
+      where.push('session_id NOT IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify([...options.excludeIds]));
+    }
     if (options.workspaceId) {
       where.push('workspace_id = ?');
       params.push(options.workspaceId);

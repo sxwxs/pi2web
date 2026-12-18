@@ -261,10 +261,13 @@ describe('scheduled sessions', () => {
     });
     cleanups.push(async () => server.stop());
     await server.start();
-    // Nothing is migrated: a task that notified an orchestrator keeps its mode, which notifies no one.
-    expect(server.schedules.listTasks()).toMatchObject([
-      {id: 't1', notifyMode: 'orchestrator', notifySessionId: 'session-boss'}
-    ]);
+    // Nothing is migrated: a task that notified an orchestrator notifies no one, and can still be
+    // switched on or off without choosing a new recipient.
+    expect(server.schedules.listTasks()).toMatchObject([{id: 't1', notifyMode: 'none'}]);
+    expect(server.schedules.updateTask('t1', {enabled: true})).toMatchObject({
+      enabled: true,
+      notifyMode: 'none'
+    });
   });
 
   it('aborts timed-out scheduled runs, records timed_out status, alerts WS/mail directly, and supports clearing workspace + stopping mid-run', async () => {
