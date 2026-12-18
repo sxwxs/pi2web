@@ -241,56 +241,56 @@ export class VoiceManager {
       ...config
     };
   }
-  subscribe(listener: (agentId: string, event: VoiceEvent) => void) {
+  subscribe(listener: (sessionId: string, event: VoiceEvent) => void) {
     this.emitter.on('event', listener);
     return () => this.emitter.off('event', listener);
   }
   capabilities() {
     return {tts: true, stt: !!this.config.sttModel};
   }
-  recordUserPrompt(agentId: string, prompt: string) {
+  recordUserPrompt(sessionId: string, prompt: string) {
     const value = prompt.trim();
-    if (value) this.lastPrompt.set(agentId, value);
+    if (value) this.lastPrompt.set(sessionId, value);
   }
-  private emit(agentId: string, event: VoiceEvent) {
-    this.emitter.emit('event', agentId, event);
+  private emit(sessionId: string, event: VoiceEvent) {
+    this.emitter.emit('event', sessionId, event);
   }
   handleAgentEvent(
-    agentId: string,
+    sessionId: string,
     event: {type: string; [key: string]: unknown},
     context: VoiceAgentContext = {}
   ) {
     if (event.type === 'before_agent_start' && typeof event.prompt === 'string') {
-      this.lastPrompt.set(agentId, event.prompt);
+      this.lastPrompt.set(sessionId, event.prompt);
       return;
     }
     if (event.type === 'message_end') {
       const text = assistantText(event.message);
-      if (text) this.lastAssistant.set(agentId, text);
+      if (text) this.lastAssistant.set(sessionId, text);
       return;
     }
     if (event.type === 'agent_start') {
-      if (typeof event.message === 'string') this.recordUserPrompt(agentId, event.message);
-      this.cancel(agentId);
+      if (typeof event.message === 'string') this.recordUserPrompt(sessionId, event.message);
+      this.cancel(sessionId);
       return;
     }
     if (event.type === 'agent_settled') {
-      const finalOutput = this.lastAssistant.get(agentId),
-        userPrompt = this.lastPrompt.get(agentId) ?? '';
-      this.lastAssistant.delete(agentId);
-      this.lastPrompt.delete(agentId);
+      const finalOutput = this.lastAssistant.get(sessionId),
+        userPrompt = this.lastPrompt.get(sessionId) ?? '';
+      this.lastAssistant.delete(sessionId);
+      this.lastPrompt.delete(sessionId);
       // A run the user cancelled or safely paused has no result worth speaking (`aborted` / `paused`).
       if (finalOutput && event.aborted !== true && event.paused !== true)
-        void this.announce(agentId, {userPrompt, finalOutput, ...context});
+        void this.announce(sessionId, {userPrompt, finalOutput, ...context});
     }
   }
-  cancel(agentId: string) {
-    this.generations.set(agentId, (this.generations.get(agentId) ?? 0) + 1);
-    const controller = this.active.get(agentId);
+  cancel(sessionId: string) {
+    this.generations.set(sessionId, (this.generations.get(sessionId) ?? 0) + 1);
+    const controller = this.active.get(sessionId);
     if (controller) {
       controller.abort();
-      this.active.delete(agentId);
-      this.emit(agentId, {type: 'voice_cancelled'});
+      this.active.delete(sessionId);
+      this.emit(sessionId, {type: 'voice_cancelled'});
     }
   }
   close() {
@@ -333,14 +333,14 @@ export class VoiceManager {
       throw Object.assign(new Error('Speech transcription returned no text'), {code: 'VOICE_STT_FAILED'});
     return {text: text.trim(), language: value?.language};
   }
-  async announce(agentId: string, value: VoiceSummaryInput | string) {
+  async announce(sessionId: string, value: VoiceSummaryInput | string) {
     const input: VoiceSummaryInput = typeof value === 'string' ? {userPrompt: '', finalOutput: value} : value;
-    this.cancel(agentId);
-    const generation = this.generations.get(agentId)!;
+    this.cancel(sessionId);
+    const generation = this.generations.get(sessionId)!;
     const job = this.announcementQueue.then(() =>
-      this.closed || this.generations.get(agentId) !== generation
+      this.closed || this.generations.get(sessionId) !== generation
         ? undefined
-        : this.runAnnouncement(agentId, input, generation)
+        : this.runAnnouncement(sessionId, input, generation)
     );
     this.announcementQueue = job.then(
       () => undefined,
@@ -348,11 +348,11 @@ export class VoiceManager {
     );
     return job;
   }
-  private async runAnnouncement(agentId: string, input: VoiceSummaryInput, generation: number) {
+  private async runAnnouncement(sessionId: string, input: VoiceSummaryInput, generation: number) {
     const controller = new AbortController(),
       playbackId = randomUUID();
-    this.active.set(agentId, controller);
-    this.emit(agentId, {
+    this.active.set(sessionId, controller);
+    this.emit(sessionId, {
       type: 'voice_start',
       playbackId,
       encoding: this.config.ttsFormat === 'mp3' ? 'mp3' : 'pcm_s16le',
@@ -372,43 +372,43 @@ export class VoiceManager {
         try {
           await input.setSessionName(result.sessionName);
         } catch (error) {
-          this.emit(agentId, {
+          this.emit(sessionId, {
             type: 'voice_session_name_error',
             playbackId,
             message: (error as Error).message
           });
         }
       }
-      this.emit(agentId, {type: 'voice_summary_delta', playbackId, text: spokenSummary});
+      this.emit(sessionId, {type: 'voice_summary_delta', playbackId, text: spokenSummary});
       const chunker = new SentenceChunker();
       for (const sentence of [...chunker.add(spokenSummary), ...chunker.close()])
-        await this.speak(agentId, playbackId, sentence, controller.signal);
-      if (this.active.get(agentId) === controller)
-        this.emit(agentId, {
+        await this.speak(sessionId, playbackId, sentence, controller.signal);
+      if (this.active.get(sessionId) === controller)
+        this.emit(sessionId, {
           type: 'voice_end',
           playbackId,
           summary: spokenSummary,
           sessionName: result.sessionName
         });
     } catch (error) {
-      if (!abortError(error) && this.active.get(agentId) === controller) {
-        this.emit(agentId, {type: 'voice_error', playbackId, message: (error as Error).message});
+      if (!abortError(error) && this.active.get(sessionId) === controller) {
+        this.emit(sessionId, {type: 'voice_error', playbackId, message: (error as Error).message});
         const fallback = this.config.language.toLowerCase().startsWith('zh')
           ? 'Agent 已完成，等待输入。'
           : 'The agent has finished and is ready for input.';
         if (!spokenSummary)
           try {
-            this.emit(agentId, {type: 'voice_summary_delta', playbackId, text: fallback});
-            await this.speak(agentId, playbackId, fallback, controller.signal);
-            this.emit(agentId, {type: 'voice_end', playbackId, summary: fallback});
+            this.emit(sessionId, {type: 'voice_summary_delta', playbackId, text: fallback});
+            await this.speak(sessionId, playbackId, fallback, controller.signal);
+            this.emit(sessionId, {type: 'voice_end', playbackId, summary: fallback});
           } catch {
             /* The text notification remains available when TTS also fails. */
           }
-        else this.emit(agentId, {type: 'voice_end', playbackId, summary: spokenSummary, partial: true});
+        else this.emit(sessionId, {type: 'voice_end', playbackId, summary: spokenSummary, partial: true});
       }
     } finally {
-      if (this.active.get(agentId) === controller) this.active.delete(agentId);
-      if (this.generations.get(agentId) !== generation) controller.abort();
+      if (this.active.get(sessionId) === controller) this.active.delete(sessionId);
+      if (this.generations.get(sessionId) !== generation) controller.abort();
     }
   }
   /** Retries once per unsupported parameter so a strict model still produces a summary instead of failing the announcement. */
@@ -464,7 +464,7 @@ export class VoiceManager {
       : '与用户输入相同的主要语言';
     return `你负责把一次 Pi 编程任务压缩成准确、自然、可直接朗读的完成通知，并在需要时为 Session 命名。\n\n输入是一个 JSON 对象：\n- userPrompt：用户本轮真正想完成的任务。\n- piFinalOutput：Pi 最后一次回复，包含完成情况、改动、验证结果和后续事项。\n- sessionNeedsName：只有为 true 时才需要生成 Session 名称。\n\n先结合 userPrompt 判断目标，再以 piFinalOutput 为事实依据总结。不要把用户的要求误说成已经完成；没有明确证据时不要声称测试通过或任务成功。摘要使用${language}，写 2 到 4 个短句，最多 120 个中文字符或 70 个英文单词。优先交代：是否完成、最重要的结果或修改、测试/验证结果、失败原因，以及用户必须采取的下一步。省略代码、命令、URL、完整路径、哈希、冗长文件清单、日志和 Markdown；不要使用标题、列表、“总结如下”等套话。\n\n如果 sessionNeedsName 为 true，请根据 userPrompt 生成一个具体、简短、便于检索的名称：中文建议 6 到 18 个字，英文建议 3 到 8 个词；使用任务主题或目标，不写“新会话”“任务总结”等空泛名称，不带句号、引号、Emoji 或路径。如果 sessionNeedsName 为 false，sessionName 必须为 null。\n\n只输出一个合法 JSON 对象，不要输出 Markdown 代码块、解释或任何额外文字。有名称时使用 {"summary":"适合直接朗读的摘要","sessionName":"简短名称"}；无需命名时使用 {"summary":"适合直接朗读的摘要","sessionName":null}。summary 必须是 JSON 字符串，sessionName 必须是 JSON 字符串或 null。`;
   }
-  private async speak(agentId: string, playbackId: string, text: string, signal: AbortSignal) {
+  private async speak(sessionId: string, playbackId: string, text: string, signal: AbortSignal) {
     const response = await this.fetcher(endpoint(this.config.speechBaseUrl, '/audio/speech'), {
       method: 'POST',
       signal: deadline(this.config.requestTimeoutMs, signal),
@@ -485,7 +485,7 @@ export class VoiceManager {
     if (this.config.ttsFormat === 'mp3') {
       const audio = Buffer.from(await response.arrayBuffer());
       if (!audio.length) throw new Error('Speech synthesis returned no audio');
-      this.emit(agentId, {
+      this.emit(sessionId, {
         type: 'voice_audio_chunk',
         playbackId,
         encoding: 'mp3',
@@ -503,7 +503,7 @@ export class VoiceManager {
       const bytes = pending ? Buffer.concat([pending, Buffer.from(value)]) : Buffer.from(value);
       const evenLength = bytes.length & ~1;
       if (evenLength)
-        this.emit(agentId, {
+        this.emit(sessionId, {
           type: 'voice_audio_chunk',
           playbackId,
           sampleRate: this.config.sampleRate,

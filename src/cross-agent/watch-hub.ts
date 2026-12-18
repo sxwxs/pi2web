@@ -1,17 +1,17 @@
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
-import type {AgentEvent, AgentManager, AgentRecord} from '../agents.js';
+import type {AgentEvent, Sessions, SessionRecord} from '../sessions.js';
 import {assistantText, clipSummaryField} from '../voice.js';
 
 /**
- * One-shot completion watches registered by an Agent with cross-agent communication on when it creates, prompts, or
- * explicitly watches a worker Agent.
+ * One-shot completion watches registered by a session with cross-agent communication on when it creates, prompts, or
+ * explicitly watches a worker session.
  *
- * A watch fires once when the watched Agent settles (`agent_settled`), enters `waiting_for_user`
+ * A watch fires once when the watched session settles (`agent_settled`), enters `waiting_for_user`
  * (an extension dialog needs human input), errors out, or is unloaded/archived. Multiple watches
  * sharing a `group` wait until every member of that group reaches a terminal outcome before waking
- * the watching Agent once with all results together; an urgent `waiting_for_user` dialog interrupts
- * immediately without consuming the rest of the group so the watching Agent can alert the user.
+ * the watching session once with all results together; an urgent `waiting_for_user` dialog interrupts
+ * immediately without consuming the rest of the group so the watching session can alert the user.
  */
 export type WatchOutcome = 'completed' | 'aborted' | 'paused' | 'error' | 'waiting_for_user' | 'stopped';
 
@@ -55,10 +55,10 @@ export type WatchView = {
 };
 
 export type WatchHubOptions = {
-  agents: AgentManager;
-  /** Coalescing delay for ungrouped completions so nearly simultaneous workers wake the watching Agent once. */
+  sessions: Sessions;
+  /** Coalescing delay for ungrouped completions so nearly simultaneous workers wake the watching session once. */
   debounceMs?: number;
-  /** Fallback flush delay when a watched Agent was already idle or finished without a follow-up event. */
+  /** Fallback flush delay when a watched session was already idle or finished without a follow-up event. */
   log?: (message: string) => void;
 };
 
@@ -68,9 +68,9 @@ const SUMMARY_MAX_CHARS = 3000;
 export class WatchHub {
   private emitter = new EventEmitter();
   private watches = new Map<string, CompletionWatch>();
-  /** Latest assistant output and error for currently watched Agents during their active run. */
+  /** Latest assistant output and error for currently watched sessions during their active run. */
   private lastReply = new Map<string, {text: string; error?: string}>();
-  /** Pending results waiting for debounce or for the watching Agent to become idle. */
+  /** Pending results waiting for debounce or for the watching session to become idle. */
   private pending = new Map<string, WatchResult[]>();
   private deliveryRetries = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -84,8 +84,8 @@ export class WatchHub {
 
   start() {
     if (this.unsubscribe || this.closed) return;
-    this.unsubscribe = this.options.agents.subscribeAll((agentId, published) =>
-      this.onAgentEvent(agentId, published.status, published.event)
+    this.unsubscribe = this.options.sessions.subscribeAll((sessionId, published) =>
+      this.onAgentEvent(sessionId, published.status, published.event)
     );
   }
 
@@ -117,7 +117,7 @@ export class WatchHub {
     return () => this.emitter.off('watches', listener);
   }
 
-  /** Every active watch grouped by watching Agent, for WebSocket initial sync. */
+  /** Every active watch grouped by watching session, for WebSocket initial sync. */
   all(): Array<[string, WatchView[]]> {
     const byWatcher = new Map<string, WatchView[]>();
     for (const watch of this.watches.values()) {
@@ -139,12 +139,15 @@ export class WatchHub {
   watch(watcherId: string, targetId: string, options: {group?: string; label?: string} = {}): WatchView {
     if (watcherId === targetId)
       throw Object.assign(new Error('An agent cannot watch itself'), {code: 'INVALID_REQUEST'});
-    const watcher = this.options.agents.get(watcherId).record;
+    const watcher = this.options.sessions.get(watcherId).record;
     if (!watcher.crossAgent)
-      throw Object.assign(new Error('Only agents with cross-agent communication on can watch other agents'), {
-        code: 'INVALID_REQUEST'
-      });
-    this.options.agents.get(targetId); // Validates target exists.
+      throw Object.assign(
+        new Error('Only sessions with cross-agent communication on can watch other sessions'),
+        {
+          code: 'INVALID_REQUEST'
+        }
+      );
+    this.options.sessions.get(targetId); // Validates target exists.
     const group = options.group?.trim() || undefined;
     const label = options.label?.trim() || undefined;
     // Deduplicate an existing unsettled watch for the same (watcher, target) pair.
@@ -174,7 +177,7 @@ export class WatchHub {
   /** If the target already entered `waiting_for_user` before the watch was added, surface that dialog now. */
   private notifyExistingDialogs(watch: CompletionWatch) {
     try {
-      const snapshot = this.options.agents.snapshotState(watch.targetId);
+      const snapshot = this.options.sessions.snapshotState(watch.targetId);
       const pendingDialog = snapshot.activity.dialogs[0];
       if (snapshot.status === 'waiting_for_user' && pendingDialog && !watch.notifiedDialog) {
         watch.notifiedDialog = true;
@@ -186,7 +189,7 @@ export class WatchHub {
     } catch {}
   }
 
-  /** Cancel one watch (by watchId or targetId) or all watches of a watching Agent. */
+  /** Cancel one watch (by watchId or targetId) or all watches of a watching session. */
   unwatch(watcherId: string, targetOrWatchId?: string): number {
     let removed = 0;
     const removedWatchIds = new Set<string>();
@@ -225,16 +228,16 @@ export class WatchHub {
     return removed;
   }
 
-  /** Clean up watches when an Agent is stopped or archived. */
-  handleAgentRemoved(agentId: string) {
-    // 1. If the removed Agent was watching others, drop everything it was watching.
-    this.unwatch(agentId);
+  /** Clean up watches when a session is stopped or archived. */
+  handleSessionRemoved(sessionId: string) {
+    // 1. If the removed session was watching others, drop everything it was watching.
+    this.unwatch(sessionId);
     // 2. If it was being watched, report it as stopped.
     const affected = new Set<string>();
     for (const watch of [...this.watches.values()]) {
-      if (watch.targetId !== agentId || watch.settled) continue;
+      if (watch.targetId !== sessionId || watch.settled) continue;
       affected.add(watch.watcherId);
-      this.recordOutcome(watch, 'stopped', undefined, 'Agent was archived or removed');
+      this.recordOutcome(watch, 'stopped', undefined, 'Session was archived or removed');
     }
     for (const watcherId of affected) this.emitWatches(watcherId);
   }
@@ -257,9 +260,9 @@ export class WatchHub {
     };
   }
 
-  private safeRecord(agentId: string): AgentRecord | undefined {
+  private safeRecord(sessionId: string): SessionRecord | undefined {
     try {
-      return this.options.agents.get(agentId).record;
+      return this.options.sessions.get(sessionId).record;
     } catch {
       return undefined;
     }
@@ -269,42 +272,44 @@ export class WatchHub {
     if (!this.closed) this.emitter.emit('watches', watcherId, this.listFor(watcherId));
   }
 
-  private onAgentEvent(agentId: string, status: string, event: AgentEvent) {
+  private onAgentEvent(sessionId: string, status: string, event: AgentEvent) {
     if (this.closed) return;
 
-    // When a watching Agent finishes its own turn, its dispatch loop is closed: evaluate any grouped
+    // When a watching session finishes its own turn, its dispatch loop is closed: evaluate any grouped
     // barriers that settled while it was still creating siblings, and deliver queued notices.
     if (event.type === 'agent_settled') {
-      const record = this.safeRecord(agentId);
+      const record = this.safeRecord(sessionId);
       if (record?.crossAgent) {
-        this.flushReadyGroups(agentId);
-        if (this.pending.get(agentId)?.length) this.scheduleDelivery(agentId, 200);
+        this.flushReadyGroups(sessionId);
+        if (this.pending.get(sessionId)?.length) this.scheduleDelivery(sessionId, 200);
       }
     }
 
-    // If a watching Agent was unloaded, clear its active watches so background workers don't silently restart it.
-    if (event.type === 'agent_unloaded') {
-      const record = this.safeRecord(agentId);
-      if (record?.crossAgent) this.unwatch(agentId);
+    // If a watching session was unloaded, clear its active watches so background workers don't silently restart it.
+    if (event.type === 'session_unloaded') {
+      const record = this.safeRecord(sessionId);
+      if (record?.crossAgent) this.unwatch(sessionId);
     }
 
-    // Check if any active watch targets this Agent. Never cache replies for unwatched Agents so
+    // Check if any active watch targets this session. Never cache replies for unwatched sessions so
     // completed runs never accumulate in memory.
-    const matching = [...this.watches.values()].filter(w => w.targetId === agentId && !w.settled);
+    const matching = [...this.watches.values()].filter(w => w.targetId === sessionId && !w.settled);
     if (
-      (event.type === 'agent_settled' || event.type === 'agent_unloaded' || event.type === 'command_error') &&
+      (event.type === 'agent_settled' ||
+        event.type === 'session_unloaded' ||
+        event.type === 'command_error') &&
       !matching.length
     ) {
-      this.lastReply.delete(agentId);
+      this.lastReply.delete(sessionId);
       return;
     }
     if (!matching.length) {
-      if (event.type === 'agent_start') this.lastReply.delete(agentId);
+      if (event.type === 'agent_start') this.lastReply.delete(sessionId);
       return;
     }
 
     if (event.type === 'agent_start') {
-      this.lastReply.delete(agentId);
+      this.lastReply.delete(sessionId);
       return;
     }
     if (event.type === 'message_end') {
@@ -317,7 +322,7 @@ export class WatchHub {
             : msg.errorMessage
               ? String(msg.errorMessage)
               : undefined;
-        this.lastReply.set(agentId, {text, error});
+        this.lastReply.set(sessionId, {text, error});
       }
       return;
     }
@@ -337,26 +342,26 @@ export class WatchHub {
     }
 
     if (event.type === 'agent_settled') {
-      this.settleWatched(agentId, {aborted: event.aborted === true, paused: event.paused === true});
+      this.settleWatched(sessionId, {aborted: event.aborted === true, paused: event.paused === true});
       return;
     }
 
-    if (event.type === 'agent_unloaded') {
-      this.lastReply.delete(agentId);
-      this.completeWatches(matching, 'stopped', undefined, 'Agent was stopped/unloaded');
+    if (event.type === 'session_unloaded') {
+      this.lastReply.delete(sessionId);
+      this.completeWatches(matching, 'stopped', undefined, 'Session was stopped/unloaded');
       return;
     }
     if (event.type === 'command_error') {
-      const msg = typeof event.message === 'string' ? event.message : 'Agent execution error';
-      this.lastReply.delete(agentId);
+      const msg = typeof event.message === 'string' ? event.message : 'Session execution error';
+      this.lastReply.delete(sessionId);
       this.completeWatches(matching, 'error', undefined, msg);
     }
   }
 
-  private settleWatched(agentId: string, flags: {aborted: boolean; paused: boolean}) {
-    const matching = [...this.watches.values()].filter(w => w.targetId === agentId && !w.settled);
-    const reply = this.lastReply.get(agentId);
-    this.lastReply.delete(agentId);
+  private settleWatched(sessionId: string, flags: {aborted: boolean; paused: boolean}) {
+    const matching = [...this.watches.values()].filter(w => w.targetId === sessionId && !w.settled);
+    const reply = this.lastReply.get(sessionId);
+    this.lastReply.delete(sessionId);
     if (!matching.length) return;
     const outcome: WatchOutcome = flags.paused
       ? 'paused'
@@ -415,7 +420,7 @@ export class WatchHub {
   }
 
   private flushReadyGroups(watcherId: string) {
-    // Keep group membership open while the watching Agent is still streaming its own turn so a fast
+    // Keep group membership open while the watching session is still streaming its own turn so a fast
     // worker (e.g. an immediate API error) cannot close the group before sibling watches are added.
     const watcher = this.safeRecord(watcherId);
     if (watcher && BUSY_STATUSES.has(watcher.status)) return;
@@ -476,7 +481,7 @@ export class WatchHub {
       this.pending.delete(watcherId);
       return;
     }
-    // Wait until the watching Agent finishes its own current turn rather than racing with its active tool loop.
+    // Wait until the watching session finishes its own current turn rather than racing with its active tool loop.
     if (BUSY_STATUSES.has(watcher.status)) {
       return;
     }
@@ -485,13 +490,13 @@ export class WatchHub {
     const remaining = this.listFor(watcherId);
     const message = formatNotification(batch, remaining);
     try {
-      await this.options.agents.submitCommand(watcherId, 'prompt', message);
+      await this.options.sessions.submitCommand(watcherId, 'prompt', message);
       this.deliveryRetries.delete(watcherId);
     } catch (error) {
       const code = (error as {code?: string}).code;
       const errMsg = error instanceof Error ? error.message : String(error);
       const retries = this.deliveryRetries.get(watcherId) ?? 0;
-      if ((code === 'SESSION_BUSY' || code === 'AGENT_BUSY') && retries < 3) {
+      if ((code === 'SESSION_BUSY' || code === 'SESSION_RUNNING') && retries < 3) {
         this.deliveryRetries.set(watcherId, retries + 1);
         const current = this.pending.get(watcherId) ?? [];
         this.pending.set(watcherId, [...batch, ...current]);
@@ -500,9 +505,9 @@ export class WatchHub {
       }
       this.deliveryRetries.delete(watcherId);
       this.options.log?.(`Completion notification delivery to ${watcherId} failed: ${errMsg}`);
-      this.options.agents.notify(
+      this.options.sessions.notify(
         watcherId,
-        `子 Agent 完成通知未能自动送达（${batch.map(b => b.targetName || b.targetId).join(', ')}）：${errMsg}`,
+        `子 Session 完成通知未能自动送达（${batch.map(b => b.targetName || b.targetId).join(', ')}）：${errMsg}`,
         'error'
       );
     }
@@ -522,7 +527,7 @@ function formatNotification(results: WatchResult[], remaining: WatchView[]): str
     lines.push(
       '',
       `### ${title}`,
-      `- agentId: ${item.targetId}`,
+      `- sessionId: ${item.targetId}`,
       `- outcome: ${item.outcome}${groupPart}`,
       ...(item.cwd ? [`- cwd: ${item.cwd}`] : []),
       ...(item.error ? [`- detail: ${item.error}`] : [])
@@ -549,7 +554,7 @@ function formatNotification(results: WatchResult[], remaining: WatchView[]): str
       );
     }
   } else {
-    lines.push('', 'No other watched agents remain.');
+    lines.push('', 'No other watched sessions remain.');
   }
   return lines.join('\n');
 }

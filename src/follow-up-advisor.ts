@@ -141,25 +141,25 @@ export class FollowUpAdvisor {
   }
   updateSettings(patch: Record<string, unknown>) {
     this.settings = mergeFollowUpSettings(this.settings, patch);
-    if (!this.settings.enabled) for (const agentId of [...this.advice.keys()]) this.clear(agentId);
+    if (!this.settings.enabled) for (const sessionId of [...this.advice.keys()]) this.clear(sessionId);
     return this.getSettings();
   }
-  /** `advice` is null when the Agent's advice was withdrawn. */
-  subscribe(listener: (agentId: string, advice: FollowUpAdvice | null) => void) {
+  /** `advice` is null when the session's advice was withdrawn. */
+  subscribe(listener: (sessionId: string, advice: FollowUpAdvice | null) => void) {
     this.emitter.on('advice', listener);
     return () => this.emitter.off('advice', listener);
   }
-  current(agentId: string) {
-    return this.advice.get(agentId);
+  current(sessionId: string) {
+    return this.advice.get(sessionId);
   }
   all() {
     return [...this.advice.entries()];
   }
-  /** Withdraw the advice of one Agent, e.g. when the person dismisses it or the Agent goes away. */
-  clear(agentId: string) {
-    this.running.get(agentId)?.abort();
-    this.running.delete(agentId);
-    if (this.advice.delete(agentId)) this.emitter.emit('advice', agentId, null);
+  /** Withdraw the advice of one session, e.g. when the person dismisses it or the session goes away. */
+  clear(sessionId: string) {
+    this.running.get(sessionId)?.abort();
+    this.running.delete(sessionId);
+    if (this.advice.delete(sessionId)) this.emitter.emit('advice', sessionId, null);
   }
   close() {
     this.closed = true;
@@ -167,47 +167,47 @@ export class FollowUpAdvisor {
     this.running.clear();
     this.emitter.removeAllListeners();
   }
-  handleAgentEvent(agentId: string, event: {type: string; [key: string]: unknown}) {
+  handleAgentEvent(sessionId: string, event: {type: string; [key: string]: unknown}) {
     if (this.closed) return;
     // Any new run makes earlier advice obsolete, including one still being prepared.
     if (event.type === 'agent_start') {
-      this.clear(agentId);
-      this.lastReply.delete(agentId);
+      this.clear(sessionId);
+      this.lastReply.delete(sessionId);
       if (typeof event.message === 'string' && event.message.trim())
-        this.lastPrompt.set(agentId, event.message.trim());
+        this.lastPrompt.set(sessionId, event.message.trim());
       return;
     }
     if (event.type === 'message_end') {
       const message = event.message as any,
         prompt = userText(message);
-      if (prompt) this.lastPrompt.set(agentId, prompt);
+      if (prompt) this.lastPrompt.set(sessionId, prompt);
       else if (message?.role === 'assistant')
-        this.lastReply.set(agentId, {
+        this.lastReply.set(sessionId, {
           text: assistantText(message) ?? '',
           failed: message.stopReason === 'error' || message.stopReason === 'aborted'
         });
       return;
     }
     if (event.type !== 'agent_settled') return;
-    const reply = this.lastReply.get(agentId),
-      prompt = this.lastPrompt.get(agentId) ?? '';
-    this.lastReply.delete(agentId);
+    const reply = this.lastReply.get(sessionId),
+      prompt = this.lastPrompt.get(sessionId) ?? '';
+    this.lastReply.delete(sessionId);
     // Cancelled, paused and failed runs speak for themselves.
     if (!this.settings.enabled || event.aborted || event.paused || !reply?.text || reply.failed) return;
-    void this.analyze(agentId, prompt, reply.text);
+    void this.analyze(sessionId, prompt, reply.text);
   }
   /** Runs the decision and, when needed, the draft. Exposed for tests. */
-  async analyze(agentId: string, userRequest: string, agentReply: string) {
-    this.running.get(agentId)?.abort();
+  async analyze(sessionId: string, userRequest: string, agentReply: string) {
+    this.running.get(sessionId)?.abort();
     const controller = new AbortController(),
       settings = this.getSettings(),
       id = randomUUID();
-    this.running.set(agentId, controller);
+    this.running.set(sessionId, controller);
     const publish = (advice: Omit<FollowUpAdvice, 'id' | 'createdAt'>) => {
       if (controller.signal.aborted || this.closed) return;
       const value = {id, createdAt: Date.now(), ...advice};
-      this.advice.set(agentId, value);
-      this.emitter.emit('advice', agentId, value);
+      this.advice.set(sessionId, value);
+      this.emitter.emit('advice', sessionId, value);
     };
     publish({state: 'analyzing'});
     try {
@@ -259,7 +259,7 @@ export class FollowUpAdvisor {
     } catch (error) {
       publish({state: 'error', error: `跟进判断失败：${errorText(error)}`});
     } finally {
-      if (this.running.get(agentId) === controller) this.running.delete(agentId);
+      if (this.running.get(sessionId) === controller) this.running.delete(sessionId);
     }
   }
   private async post(

@@ -4,7 +4,7 @@ import {runInNewContext} from 'node:vm';
 
 const source = readFileSync(new URL('../web/hid-keyboard.js', import.meta.url), 'utf8');
 const storageKey = 'rpSessionKeyboardBindings';
-const agent = (status = 'idle') => ({agentId: 'agent-a', status});
+const session = (status = 'idle') => ({sessionKey: 'session-a', status});
 
 /** Load the actual browser controller without a DOM, WebHID device, or new dependencies. */
 function loadKeyboard(storage = new Map<string, string>()) {
@@ -32,8 +32,8 @@ function loadKeyboard(storage = new Map<string, string>()) {
 
 function boundKeyboard() {
   const {keyboard} = loadKeyboard();
-  keyboard.bind('agent-a', 0, '#FF3040');
-  keyboard.setAgents([agent()]);
+  keyboard.bind('session-a', 0, '#FF3040');
+  keyboard.setSessions([session()]);
   return keyboard;
 }
 
@@ -42,42 +42,42 @@ const light = (keyboard: any) => keyboard.lightState(0);
 describe('session keyboard bindings', () => {
   it('leaves memory, storage and observers unchanged after a rejected move', () => {
     const {keyboard, storage, onBindingsChange} = loadKeyboard();
-    keyboard.bind('agent-a', 0, '#FF3040');
-    keyboard.bind('agent-b', 1, '#00D9FF');
+    keyboard.bind('session-a', 0, '#FF3040');
+    keyboard.bind('session-b', 1, '#00D9FF');
     const saved = storage.get(storageKey);
     onBindingsChange.mockClear();
 
-    expect(() => keyboard.bind('agent-a', 1)).toThrow('已被其他 Session 使用');
-    expect(keyboard.getBinding('agent-a')).toEqual({agentId: 'agent-a', slot: 0, color: '#FF3040'});
+    expect(() => keyboard.bind('session-a', 1)).toThrow('已被其他 Session 使用');
+    expect(keyboard.getBinding('session-a')).toEqual({sessionKey: 'session-a', slot: 0, color: '#FF3040'});
     expect(storage.get(storageKey)).toBe(saved);
     expect(onBindingsChange).not.toHaveBeenCalled();
 
-    keyboard.setColor('agent-b', '#0000FF');
-    expect(loadKeyboard(storage).keyboard.getBinding('agent-a')).toEqual(keyboard.getBinding('agent-a'));
+    keyboard.setColor('session-b', '#0000FF');
+    expect(loadKeyboard(storage).keyboard.getBinding('session-a')).toEqual(keyboard.getBinding('session-a'));
   });
 
   it('moves a binding to a free slot without leaving duplicate entries', () => {
     const {keyboard, storage} = loadKeyboard();
-    keyboard.bind('agent-a', 0);
-    keyboard.bind('agent-a', 3, '#00D9FF');
+    keyboard.bind('session-a', 0);
+    keyboard.bind('session-a', 3, '#00D9FF');
     expect(keyboard.getSlot(0)).toBeNull();
     expect(loadKeyboard(storage).keyboard.getBindings()).toEqual([
-      {slot: 3, agentId: 'agent-a', color: '#00D9FF'}
+      {slot: 3, sessionKey: 'session-a', color: '#00D9FF'}
     ]);
   });
 
   it('allows clearing an unavailable slot without deleting other persisted bindings', () => {
     const {keyboard, storage} = loadKeyboard();
     for (let slot = 0; slot < 6; slot++) keyboard.autoBind(`old-${slot}`);
-    keyboard.setAgents([agent()]);
-    expect(keyboard.autoBind('agent-a')).toBeNull();
+    keyboard.setSessions([session()]);
+    expect(keyboard.autoBind('session-a')).toBeNull();
     expect(light(keyboard).effect).toBe(0);
 
-    // The slot-level UI uses the persisted binding, not the current agent list.
-    keyboard.unbind(keyboard.getSlot(0).agentId);
-    expect(keyboard.autoBind('agent-a').slot).toBe(0);
+    // The slot-level UI uses the persisted binding, not the current session list.
+    keyboard.unbind(keyboard.getSlot(0).sessionKey);
+    expect(keyboard.autoBind('session-a').slot).toBe(0);
     expect(loadKeyboard(storage).keyboard.getBindings()).toHaveLength(6);
-    expect(keyboard.getSlot(1).agentId).toBe('old-1');
+    expect(keyboard.getSlot(1).sessionKey).toBe('old-1');
   });
 });
 
@@ -104,7 +104,7 @@ describe('session keyboard activity', () => {
   ])('maps the %s phase to its light', (kind, effect, speed) => {
     const keyboard = boundKeyboard();
     keyboard.setActivity(
-      'agent-a',
+      'session-a',
       phase(kind, kind === 'running_tools' ? {tools: [{toolCallId: 't'}]} : {})
     );
     expect(light(keyboard)).toMatchObject({effect, speed});
@@ -112,48 +112,48 @@ describe('session keyboard activity', () => {
 
   it('lets dialogs win over tools, and shell commands count as tools while the LLM is idle', () => {
     const keyboard = boundKeyboard();
-    keyboard.setActivity('agent-a', activity({bash: [{id: 'b', since: 1}]}));
+    keyboard.setActivity('session-a', activity({bash: [{id: 'b', since: 1}]}));
     expect(light(keyboard)).toMatchObject({effect: 4, speed: 0.45});
-    keyboard.setActivity('agent-a', {...phase('running_tools'), dialogs: [{requestId: 'q', since: 1}]});
+    keyboard.setActivity('session-a', {...phase('running_tools'), dialogs: [{requestId: 'q', since: 1}]});
     expect(light(keyboard)).toMatchObject({effect: 6, speed: 0.1});
-    keyboard.setActivity('agent-a', activity());
+    keyboard.setActivity('session-a', activity());
     expect(light(keyboard)).toMatchObject({effect: 1, speed: 0});
     expect(keyboard.activities.size).toBe(0);
   });
 
   it('takes activity from status updates that carry it and keeps it for those that do not', () => {
     const keyboard = boundKeyboard();
-    keyboard.updateAgent({...agent('streaming'), activity: phase('running_tools')});
-    keyboard.updateAgent(agent('streaming'));
+    keyboard.updateSession({...session('streaming'), activity: phase('running_tools')});
+    keyboard.updateSession(session('streaming'));
     expect(light(keyboard).speed).toBe(0.45);
-    keyboard.updateAgent({...agent(), activity: activity()});
+    keyboard.updateSession({...session(), activity: activity()});
     expect(light(keyboard).effect).toBe(1);
   });
 
   it('falls back to the Agent status without activity', () => {
     const keyboard = boundKeyboard();
-    keyboard.updateAgent(agent('streaming'));
+    keyboard.updateSession(session('streaming'));
     expect(light(keyboard)).toMatchObject({effect: 4, speed: 0.15});
-    keyboard.updateAgent(agent('waiting_for_user'));
+    keyboard.updateSession(session('waiting_for_user'));
     expect(light(keyboard)).toMatchObject({effect: 6, speed: 0.1});
   });
 
-  it.each(['unloaded', 'stopped', 'error'])('clears activity when an agent becomes %s', status => {
+  it.each(['unloaded', 'stopped', 'error'])('clears activity when an session becomes %s', status => {
     const keyboard = boundKeyboard();
-    keyboard.setActivity('agent-a', activity({bash: [{id: 'b', since: 1}]}));
-    keyboard.updateAgent(agent(status));
+    keyboard.setActivity('session-a', activity({bash: [{id: 'b', since: 1}]}));
+    keyboard.updateSession(session(status));
     expect(light(keyboard).effect).toBe(1);
     expect(keyboard.activities.size).toBe(0);
   });
 
   it('turns lights off and clears activity, but keeps bindings, when a server disconnects', () => {
     const keyboard = boundKeyboard();
-    keyboard.setActivity('agent-a', phase('running_tools'));
-    keyboard.setAgents([]);
+    keyboard.setActivity('session-a', phase('running_tools'));
+    keyboard.setSessions([]);
     expect(light(keyboard).effect).toBe(0);
     expect(keyboard.activities.size).toBe(0);
-    expect(keyboard.getBinding('agent-a')).not.toBeNull();
-    keyboard.setAgents([agent()]);
+    expect(keyboard.getBinding('session-a')).not.toBeNull();
+    keyboard.setSessions([session()]);
     expect(light(keyboard).effect).toBe(1);
   });
 });

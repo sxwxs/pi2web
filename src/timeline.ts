@@ -7,7 +7,7 @@ import {toolSummary} from './activity.js';
  * Invariant: an item is derived from exactly one entry (or one part of an assistant entry), and
  * entries never change, so neither does an item. A tool call and its result are separate entries
  * and therefore separate items; the client shows them as one card. Whether a call is executing is
- * not part of any item: it is the Agent's activity.
+ * not part of any item: it is the session's activity.
  */
 export type TimelineEntry = {
   type: string;

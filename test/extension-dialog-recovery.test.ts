@@ -9,12 +9,12 @@ const dialogSource = source.slice(
   source.indexOf('  function stopVoiceAudio(')
 );
 const handlerSource = source.slice(
-  source.indexOf('  function handleAgentEvent('),
+  source.indexOf('  function handleSessionEvent('),
   source.indexOf('  function renderExtensionStatus(')
 );
 const recentTimeSource = source.slice(
   source.indexOf('  const recentTime ='),
-  source.indexOf('  function renderAgentList(')
+  source.indexOf('  function renderSessionList(')
 );
 const keyboardSource = source.slice(
   source.indexOf('  const sessionKeyboard ='),
@@ -57,38 +57,40 @@ function setup() {
     queueItems = Object.assign(new Element(), {id: 'queueItems'});
   messages.append(queueBar, queueText, queueItems);
   const $ = (id: string) => [messages, ...messages.descendants()].find(element => element.id === id);
-  const agent = {agentId: 'agent-a', status: 'idle'};
+  const session = {sessionKey: 'session-a', status: 'idle'};
   const state = {
-    agent,
-    agents: [agent],
-    selectedKind: 'agent',
+    session,
+    sessions: [session],
+    selectedKind: 'session',
     queues: new Map(),
     advice: new Map(),
     unseen: new Map()
   };
-  const postAgent = vi.fn(async () => {});
+  const postSession = vi.fn(async () => {});
   const addCard = vi.fn(() => {
     const body = new Element();
     messages.append(body);
     return {body};
   });
   // Transcript events of the viewed Agent go through the timeline's queue; it is shown here, so render them.
-  const handleDetail = vi.fn(message => message.type === 'agent_event' && api.renderTranscriptEvent(message));
-  const sessionKeyboard = {updateAgent: vi.fn(), setActivity: vi.fn()};
-  const renderAgentList = vi.fn();
-  const setAgentActivity = vi.fn(),
-    setAgentStatus = vi.fn(),
-    setAgentCrossAgent = vi.fn(),
-    selectAgent = vi.fn(async () => {}),
+  const handleDetail = vi.fn(
+    message => message.type === 'session_event' && api.renderTranscriptEvent(message)
+  );
+  const sessionKeyboard = {updateSession: vi.fn(), setActivity: vi.fn()};
+  const renderSessionList = vi.fn();
+  const setSessionActivity = vi.fn(),
+    setSessionStatus = vi.fn(),
+    setSessionCrossAgent = vi.fn(),
+    selectSession = vi.fn(async () => {}),
     navigateMobile = vi.fn();
   const api = runInNewContext(
-    `${recentTimeSource}\n${keyboardSource}\n${dialogSource}\n${handlerSource}\n({handleAgentEvent, renderTranscriptEvent, onKey:sessionKeyboard.onKey})`,
+    `${recentTimeSource}\n${keyboardSource}\n${dialogSource}\n${handlerSource}\n({handleSessionEvent, renderTranscriptEvent, onKey:sessionKeyboard.onKey})`,
     {
       state,
       $,
       agentCalls: {handleMessage: () => false},
       localStorage: {},
-      postAgent,
+      postSession,
       addCard,
       handleDetail,
       toast: vi.fn(),
@@ -102,39 +104,39 @@ function setup() {
         }
       },
       updateKeyboardUi: vi.fn(),
-      renderAgentList,
+      renderSessionList,
       renderKeyboardBindings: vi.fn(),
-      selectAgent,
+      selectSession,
       navigateMobile,
-      setAgentStatus,
-      setAgentActivity,
-      setAgentCrossAgent,
-      setAgentWatches: vi.fn(),
+      setSessionStatus,
+      setSessionActivity,
+      setSessionCrossAgent,
+      setSessionWatches: vi.fn(),
       handleScheduleEvent: vi.fn(),
       discardStreams: vi.fn(),
       updateMessageHistoryControl: vi.fn(),
       renderQueueBar: vi.fn(),
-      loadAgentContexts: vi.fn(),
-      finalizeAgentStreams: vi.fn(),
+      loadSessionContexts: vi.fn(),
+      finalizeSessionStreams: vi.fn(),
       notifyComplete: vi.fn()
     },
     {filename: 'web/app.js'}
   );
   return {
-    handleAgentEvent: api.handleAgentEvent,
+    handleSessionEvent: api.handleSessionEvent,
     $,
     messages,
-    postAgent,
+    postSession,
     addCard,
     handleDetail,
     state,
     onKey: api.onKey,
-    setAgentStatus,
-    setAgentActivity,
-    setAgentCrossAgent,
-    renderAgentList,
+    setSessionStatus,
+    setSessionActivity,
+    setSessionCrossAgent,
+    renderSessionList,
     sessionKeyboard,
-    selectAgent,
+    selectSession,
     navigateMobile
   };
 }
@@ -146,12 +148,12 @@ const request = {
   title: 'Choose an action',
   options: ['Keep', 'Replace']
 };
-function baseline(requests: (typeof request)[] = [request], agentId = 'agent-a') {
+function baseline(requests: (typeof request)[] = [request], sessionKey = 'session-a') {
   return {
-    type: 'agent_state',
-    agentId,
+    type: 'session_state',
+    sessionKey,
     state: {
-      agentId,
+      sessionKey,
       status: 'idle',
       activity: {
         run: null,
@@ -165,15 +167,15 @@ function baseline(requests: (typeof request)[] = [request], agentId = 'agent-a')
 }
 
 describe('extension dialog recovery', () => {
-  it('rebuilds answerable controls from agent_state without the original event', async () => {
+  it('rebuilds answerable controls from session_state without the original event', async () => {
     const ui = setup();
-    ui.handleAgentEvent(baseline());
+    ui.handleSessionEvent(baseline());
     const controls = ui.$('extension-request-dialog-1');
     expect(controls).toBeDefined();
     expect(ui.addCard).toHaveBeenCalledWith(request.title, '', 'dialog', true, undefined);
     expect(controls!.children.map(button => button.textContent)).toEqual(request.options);
     await controls!.children[1].onclick!();
-    expect(ui.postAgent).toHaveBeenCalledWith('agent-a', '/extension-response', {
+    expect(ui.postSession).toHaveBeenCalledWith('session-a', '/extension-response', {
       requestId: request.requestId,
       value: 'Replace'
     });
@@ -183,34 +185,39 @@ describe('extension dialog recovery', () => {
   it('deduplicates live and state recovery without losing a draft, and closes requests absent from the baseline', () => {
     const ui = setup(),
       inputRequest = {...request, kind: 'input', placeholder: 'Your answer'};
-    ui.handleAgentEvent({type: 'agent_event', agentId: 'agent-a', status: 'idle', event: inputRequest});
+    ui.handleSessionEvent({
+      type: 'session_event',
+      sessionKey: 'session-a',
+      status: 'idle',
+      event: inputRequest
+    });
     const controls = ui.$('extension-request-dialog-1')!;
     controls.children[0].value = 'unfinished answer';
-    ui.handleAgentEvent(baseline([inputRequest]));
-    ui.handleAgentEvent(baseline([inputRequest]));
+    ui.handleSessionEvent(baseline([inputRequest]));
+    ui.handleSessionEvent(baseline([inputRequest]));
     expect(ui.$('extension-request-dialog-1')).toBe(controls);
     expect(controls.children[0].value).toBe('unfinished answer');
     expect(ui.addCard).toHaveBeenCalledOnce();
-    ui.handleAgentEvent(baseline([]));
+    ui.handleSessionEvent(baseline([]));
     expect(controls.children).toHaveLength(1);
     expect(controls.children[0].textContent).toBe('已结束');
-    expect(ui.postAgent).not.toHaveBeenCalled();
+    expect(ui.postSession).not.toHaveBeenCalled();
   });
 
   it('closes dialogs a reconnect baseline no longer has and handles later completion normally', () => {
     const ui = setup();
-    ui.handleAgentEvent({
-      type: 'agent_event',
-      agentId: 'agent-a',
+    ui.handleSessionEvent({
+      type: 'session_event',
+      sessionKey: 'session-a',
       status: 'waiting_for_user',
       event: {...request, requestId: 'old'}
     });
-    ui.handleAgentEvent(baseline([request]));
+    ui.handleSessionEvent(baseline([request]));
     expect(ui.$('extension-request-old')!.children[0].textContent).toBe('已结束');
     expect(ui.$('extension-request-dialog-1')).toBeDefined();
-    ui.handleAgentEvent({
-      type: 'agent_event',
-      agentId: 'agent-a',
+    ui.handleSessionEvent({
+      type: 'session_event',
+      sessionKey: 'session-a',
       event: {type: 'extension_ui_response', requestId: 'dialog-1'}
     });
     expect(ui.$('extension-request-dialog-1')!.children[0].textContent).toBe('已结束');
@@ -218,15 +225,15 @@ describe('extension dialog recovery', () => {
 
   it('applies an unload event to status/lights and closes dialogs without replacing the transcript', () => {
     const ui = setup();
-    ui.handleAgentEvent(baseline());
+    ui.handleSessionEvent(baseline());
     const controls = ui.$('extension-request-dialog-1')!;
-    ui.handleAgentEvent({
-      type: 'agent_event',
-      agentId: 'agent-a',
-      event: {type: 'agent_unloaded'}
+    ui.handleSessionEvent({
+      type: 'session_event',
+      sessionKey: 'session-a',
+      event: {type: 'session_unloaded'}
     });
-    expect(ui.setAgentStatus).toHaveBeenLastCalledWith('agent-a', 'unloaded');
-    expect(ui.setAgentActivity).toHaveBeenLastCalledWith('agent-a', null);
+    expect(ui.setSessionStatus).toHaveBeenLastCalledWith('session-a', 'unloaded');
+    expect(ui.setSessionActivity).toHaveBeenLastCalledWith('session-a', null);
     expect(ui.$('extension-request-dialog-1')).toBe(controls);
     expect(controls.children[0].textContent).toBe('已结束');
     expect(ui.addCard).toHaveBeenCalledOnce();
@@ -235,44 +242,50 @@ describe('extension dialog recovery', () => {
   it('applies activity from state baselines and live changes without adding transcript cards', () => {
     const ui = setup();
     const state = baseline();
-    ui.handleAgentEvent(state);
-    expect(ui.setAgentActivity).toHaveBeenLastCalledWith('agent-a', state.state.activity);
+    ui.handleSessionEvent(state);
+    expect(ui.setSessionActivity).toHaveBeenLastCalledWith('session-a', state.state.activity);
     const activity = {run: {startedAt: 5}, phase: {kind: 'thinking', since: 6}, bash: [], dialogs: []};
     ui.addCard.mockClear();
-    ui.handleAgentEvent({
-      type: 'agent_event',
-      agentId: 'agent-a',
+    ui.handleSessionEvent({
+      type: 'session_event',
+      sessionKey: 'session-a',
       event: {type: 'activity_changed', activity}
     });
-    expect(ui.setAgentActivity).toHaveBeenLastCalledWith('agent-a', activity);
+    expect(ui.setSessionActivity).toHaveBeenLastCalledWith('session-a', activity);
     expect(ui.addCard).not.toHaveBeenCalled();
   });
 
   it('restores the cross-agent switch from a state baseline, e.g. after a reconnect', () => {
     const ui = setup();
     const state = baseline([]);
-    ui.handleAgentEvent(state);
-    expect(ui.setAgentCrossAgent).toHaveBeenLastCalledWith('agent-a', false);
-    ui.handleAgentEvent({...state, state: {...state.state, crossAgent: true}});
-    expect(ui.setAgentCrossAgent).toHaveBeenLastCalledWith('agent-a', true);
+    ui.handleSessionEvent(state);
+    expect(ui.setSessionCrossAgent).toHaveBeenLastCalledWith('session-a', false);
+    ui.handleSessionEvent({...state, state: {...state.state, crossAgent: true}});
+    expect(ui.setSessionCrossAgent).toHaveBeenLastCalledWith('session-a', true);
   });
 
   it('applies the status sent with every event', () => {
     const ui = setup();
     const event = (event: Record<string, unknown>, status: string) =>
-      ui.handleAgentEvent({type: 'agent_event', agentId: 'agent-a', timestamp: Date.now(), status, event});
+      ui.handleSessionEvent({
+        type: 'session_event',
+        sessionKey: 'session-a',
+        timestamp: Date.now(),
+        status,
+        event
+      });
     event({type: 'extension_ui_request', ...request}, 'waiting_for_user');
-    expect(ui.setAgentStatus).toHaveBeenLastCalledWith('agent-a', 'waiting_for_user');
+    expect(ui.setSessionStatus).toHaveBeenLastCalledWith('session-a', 'waiting_for_user');
     event({type: 'agent_end', willRetry: true}, 'streaming');
-    expect(ui.setAgentStatus).toHaveBeenLastCalledWith('agent-a', 'streaming');
+    expect(ui.setSessionStatus).toHaveBeenLastCalledWith('session-a', 'streaming');
     event({type: 'agent_settled'}, 'idle');
-    expect(ui.setAgentStatus).toHaveBeenLastCalledWith('agent-a', 'idle');
+    expect(ui.setSessionStatus).toHaveBeenLastCalledWith('session-a', 'idle');
   });
 
   it('routes detail messages of the focused Agent to the timeline', () => {
     const ui = setup();
     for (const type of ['focus_state', 'delta', 'items', 'timeline_reset', 'tool_output'])
-      ui.handleAgentEvent({type, agentId: 'agent-a'});
+      ui.handleSessionEvent({type, sessionKey: 'session-a'});
     expect(ui.handleDetail.mock.calls.map(([message]: any[]) => message.type)).toEqual([
       'focus_state',
       'delta',
@@ -285,40 +298,40 @@ describe('extension dialog recovery', () => {
 
   it('pressing the already selected Session key preserves a dialog draft without reloading', () => {
     const ui = setup();
-    ui.handleAgentEvent(baseline([{...request, kind: 'input'}]));
+    ui.handleSessionEvent(baseline([{...request, kind: 'input'}]));
     const controls = ui.$('extension-request-dialog-1')!;
     controls.children[0].value = 'unfinished answer';
-    ui.onKey({agentId: 'agent-a', slot: 0});
-    expect(ui.selectAgent).not.toHaveBeenCalled();
+    ui.onKey({sessionKey: 'session-a', slot: 0});
+    expect(ui.selectSession).not.toHaveBeenCalled();
     expect(controls.children[0].value).toBe('unfinished answer');
-    expect(ui.navigateMobile).toHaveBeenCalledWith('agent');
+    expect(ui.navigateMobile).toHaveBeenCalledWith('session');
   });
 
   it('still switches back from a Terminal even if the last selected Agent matches the key', () => {
     const ui = setup();
     ui.state.selectedKind = 'terminal';
-    ui.onKey({agentId: 'agent-a', slot: 0});
-    expect(ui.selectAgent).toHaveBeenCalledExactlyOnceWith(ui.state.agent);
+    ui.onKey({sessionKey: 'session-a', slot: 0});
+    expect(ui.selectSession).toHaveBeenCalledExactlyOnceWith(ui.state.session);
   });
 
   it('still switches to a different bound Session', () => {
     const ui = setup(),
-      other = {agentId: 'agent-b', status: 'idle'};
-    ui.state.agents.push(other);
-    ui.onKey({agentId: 'agent-b', slot: 1});
-    expect(ui.selectAgent).toHaveBeenCalledExactlyOnceWith(other);
+      other = {sessionKey: 'session-b', status: 'idle'};
+    ui.state.sessions.push(other);
+    ui.onKey({sessionKey: 'session-b', slot: 1});
+    expect(ui.selectSession).toHaveBeenCalledExactlyOnceWith(other);
   });
 
-  it('does not render another agent’s dialogs or change existing controls for older servers', () => {
+  it('does not render another session’s dialogs or change existing controls for older servers', () => {
     const ui = setup();
-    ui.handleAgentEvent(baseline([request], 'agent-b'));
+    ui.handleSessionEvent(baseline([request], 'session-b'));
     expect(ui.addCard).not.toHaveBeenCalled();
-    ui.handleAgentEvent({type: 'agent_event', agentId: 'agent-a', status: 'idle', event: request});
+    ui.handleSessionEvent({type: 'session_event', sessionKey: 'session-a', status: 'idle', event: request});
     const controls = ui.$('extension-request-dialog-1')!;
-    ui.handleAgentEvent({
-      type: 'agent_state',
-      agentId: 'agent-a',
-      state: {agentId: 'agent-a', status: 'idle'}
+    ui.handleSessionEvent({
+      type: 'session_state',
+      sessionKey: 'session-a',
+      state: {sessionKey: 'session-a', status: 'idle'}
     });
     expect(controls.children.map(button => button.textContent)).toEqual(request.options);
   });
@@ -327,26 +340,26 @@ describe('extension dialog recovery', () => {
 describe('Agent list order', () => {
   it('moves an Agent up only when a run starts, never back', () => {
     const ui = setup(),
-      agent = ui.state.agents[0] as any,
+      session = ui.state.sessions[0] as any,
       event = (type: string, timestamp: number) =>
-        ui.handleAgentEvent({
-          type: 'agent_event',
-          agentId: 'agent-a',
+        ui.handleSessionEvent({
+          type: 'session_event',
+          sessionKey: 'session-a',
           status: 'idle',
           timestamp,
           event: {type}
         });
-    agent.lastActiveAt = new Date(1000).toISOString();
+    session.lastActiveAt = new Date(1000).toISOString();
     for (const type of ['turn_start', 'tool_execution_start', 'agent_end', 'agent_settled'])
       event(type, 5000);
-    expect(agent.lastActiveAt).toBe(new Date(1000).toISOString());
-    expect(ui.renderAgentList).not.toHaveBeenCalled();
+    expect(session.lastActiveAt).toBe(new Date(1000).toISOString());
+    expect(ui.renderSessionList).not.toHaveBeenCalled();
     event('agent_start', 6000);
-    expect(agent.lastActiveAt).toBe(new Date(6000).toISOString());
-    expect(ui.renderAgentList).toHaveBeenCalledOnce();
+    expect(session.lastActiveAt).toBe(new Date(6000).toISOString());
+    expect(ui.renderSessionList).toHaveBeenCalledOnce();
     // A replayed older start does not move it back.
     event('agent_start', 2000);
-    expect(agent.lastActiveAt).toBe(new Date(6000).toISOString());
-    expect(ui.renderAgentList).toHaveBeenCalledOnce();
+    expect(session.lastActiveAt).toBe(new Date(6000).toISOString());
+    expect(ui.renderSessionList).toHaveBeenCalledOnce();
   });
 });

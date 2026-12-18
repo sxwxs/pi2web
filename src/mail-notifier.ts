@@ -18,7 +18,7 @@ export type MailNotificationSettings = {
 export type MailNotificationContext = {sessionName?: string; workspaceLabel?: string; cwd?: string};
 type Fetcher = typeof fetch;
 type PendingNotification = {
-  agentId: string;
+  sessionId: string;
   finalOutput: string;
   context: MailNotificationContext;
   aborted: boolean;
@@ -41,7 +41,7 @@ const oneLine = (value: string, max: number) =>
 
 export class MailNotifier {
   private lastAssistant = new Map<string, string>();
-  /** Agents with a run in progress. A run may emit duplicate settled events; notify only once. */
+  /** Sessions with a run in progress. A run may emit duplicate settled events; notify only once. */
   private activeRuns = new Set<string>();
   private queue: PendingNotification[] = [];
   private timer?: ReturnType<typeof setTimeout>;
@@ -88,28 +88,28 @@ export class MailNotifier {
     return this.getSettings();
   }
   handleAgentEvent(
-    agentId: string,
+    sessionId: string,
     event: {type: string; [key: string]: unknown},
     context: MailNotificationContext = {}
   ) {
     if (this.closed) return;
     if (event.type === 'before_agent_start' || event.type === 'agent_start') {
-      this.activeRuns.add(agentId);
+      this.activeRuns.add(sessionId);
       return;
     }
     if (event.type === 'message_end') {
-      this.activeRuns.add(agentId);
+      this.activeRuns.add(sessionId);
       const text = assistantText(event.message);
-      if (text) this.lastAssistant.set(agentId, text);
+      if (text) this.lastAssistant.set(sessionId, text);
       return;
     }
-    if (event.type !== 'agent_settled' || !this.activeRuns.delete(agentId)) return;
-    const finalOutput = this.lastAssistant.get(agentId) ?? '';
-    this.lastAssistant.delete(agentId);
+    if (event.type !== 'agent_settled' || !this.activeRuns.delete(sessionId)) return;
+    const finalOutput = this.lastAssistant.get(sessionId) ?? '';
+    this.lastAssistant.delete(sessionId);
     if (!this.settings.enabled) return;
     // Pi 0.99+ reports whether the run was cancelled; a cancelled or safely paused run is not a completed task.
     this.queue.push({
-      agentId,
+      sessionId,
       finalOutput,
       context,
       aborted: event.aborted === true || event.paused === true

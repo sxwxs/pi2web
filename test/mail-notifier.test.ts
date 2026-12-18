@@ -21,12 +21,12 @@ describe('MailNotifier', () => {
       },
       fetcher
     );
-    notifier.handleAgentEvent('agent-1', {
+    notifier.handleAgentEvent('session-1', {
       type: 'message_end',
       message: {role: 'assistant', content: [{type: 'text', text: '已修复，测试通过。'}]}
     });
     notifier.handleAgentEvent(
-      'agent-1',
+      'session-1',
       {type: 'agent_settled'},
       {sessionName: '登录修复', workspaceLabel: 'Remote Pi', cwd: '/workspace/remote-pi'}
     );
@@ -60,9 +60,9 @@ describe('MailNotifier', () => {
       {endpoint: 'https://mail.example.com/api/v1/messages', apiKey: 'key', recipient: 'owner@example.com'},
       fetcher
     );
-    notifier.handleAgentEvent('agent-1', {type: 'message_end', message: '部分结果'});
+    notifier.handleAgentEvent('session-1', {type: 'message_end', message: '部分结果'});
     // Pi 0.99+ reports cancelled runs as aborted; they are not completed tasks.
-    notifier.handleAgentEvent('agent-1', {type: 'agent_settled', aborted: true}, {sessionName: '登录修复'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_settled', aborted: true}, {sessionName: '登录修复'});
     await notifier.close();
     expect(payload.subject).toBe('[Remote Pi] 登录修复已中断');
     expect(payload.text).toContain('任务已中断');
@@ -80,10 +80,10 @@ describe('MailNotifier', () => {
       fetcher
     );
     notifier.updateSettings({aggregationDelaySeconds: 3600});
-    notifier.handleAgentEvent('agent-1', {type: 'message_end', message: 'first response'});
-    notifier.handleAgentEvent('agent-1', {type: 'agent_settled'}, {sessionName: 'one'});
-    notifier.handleAgentEvent('agent-2', {type: 'message_end', message: 'second response'});
-    notifier.handleAgentEvent('agent-2', {type: 'agent_settled'}, {sessionName: 'two'});
+    notifier.handleAgentEvent('session-1', {type: 'message_end', message: 'first response'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_settled'}, {sessionName: 'one'});
+    notifier.handleAgentEvent('session-2', {type: 'message_end', message: 'second response'});
+    notifier.handleAgentEvent('session-2', {type: 'agent_settled'}, {sessionName: 'two'});
     await notifier.close();
     expect(payloads).toHaveLength(1);
     expect(payloads[0].subject).toBe('[Remote Pi] 2 个 Agent 任务已完成');
@@ -102,10 +102,10 @@ describe('MailNotifier', () => {
       fetcher
     );
     notifier.updateSettings({aggregationDelaySeconds: 3600});
-    notifier.handleAgentEvent('agent-1', {type: 'message_end', message: 'done'});
-    notifier.handleAgentEvent('agent-1', {type: 'agent_settled'});
-    notifier.handleAgentEvent('agent-2', {type: 'message_end', message: 'partial'});
-    notifier.handleAgentEvent('agent-2', {type: 'agent_settled', aborted: true});
+    notifier.handleAgentEvent('session-1', {type: 'message_end', message: 'done'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_settled'});
+    notifier.handleAgentEvent('session-2', {type: 'message_end', message: 'partial'});
+    notifier.handleAgentEvent('session-2', {type: 'agent_settled', aborted: true});
     await notifier.close();
     expect(payload.subject).toBe('[Remote Pi] 2 个 Agent 任务已结束（1 个被中断）');
     expect(payload.metadata.aborted_count).toBe(1);
@@ -122,9 +122,9 @@ describe('MailNotifier', () => {
       fetcher
     );
     notifier.updateSettings({includeResponse: false, includeSessionDetails: false});
-    notifier.handleAgentEvent('agent-1', {type: 'message_end', message: 'secret response'});
+    notifier.handleAgentEvent('session-1', {type: 'message_end', message: 'secret response'});
     notifier.handleAgentEvent(
-      'agent-1',
+      'session-1',
       {type: 'agent_settled'},
       {sessionName: 'secret session', cwd: '/secret/path'}
     );
@@ -141,7 +141,7 @@ describe('MailNotifier', () => {
       {endpoint: 'https://mail.example.com/api/v1/messages', apiKey: 'key', recipient: 'owner@example.com'},
       fetcher
     );
-    notifier.handleAgentEvent('agent-1', {type: 'agent_end'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_end'});
     await notifier.close();
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -152,10 +152,10 @@ describe('MailNotifier', () => {
       {endpoint: 'https://mail.example.com/api/v1/messages', apiKey: 'key', recipient: 'owner@example.com'},
       fetcher
     );
-    notifier.handleAgentEvent('agent-1', {type: 'agent_start'});
-    notifier.handleAgentEvent('agent-1', {type: 'message_end', message: 'final response'});
-    notifier.handleAgentEvent('agent-1', {type: 'agent_settled'});
-    notifier.handleAgentEvent('agent-1', {type: 'agent_settled'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_start'});
+    notifier.handleAgentEvent('session-1', {type: 'message_end', message: 'final response'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_settled'});
+    notifier.handleAgentEvent('session-1', {type: 'agent_settled'});
     await notifier.close();
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

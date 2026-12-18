@@ -80,7 +80,7 @@ export class SafePause {
   }
 
   async request() {
-    if (!this.session.isStreaming) throw error('Agent is not running', 'AGENT_NOT_RUNNING');
+    if (!this.session.isStreaming) throw error('Session is not running', 'SESSION_NOT_RUNNING');
     if (this.state !== 'none') return;
     this.state = 'requested';
     this.emit('requested');

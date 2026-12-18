@@ -5,7 +5,7 @@ import {lstat, open, realpath, readdir, stat} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 export type Workspace = {id: string; label: string; rootPath: string; createdAt: string};
 /**
- * Agent and Terminal cwds come from `realpath`, and clients find a cwd's Workspace by prefix, so
+ * Session and Terminal cwds come from `realpath`, and clients find a cwd's Workspace by prefix, so
  * roots must use the same canonical form: on Windows `c:\src` would otherwise never contain
  * `C:\src\app`. A root that is gone keeps its resolved path so old Workspaces still load.
  */

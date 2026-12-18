@@ -4,7 +4,7 @@ import {mkdtemp, mkdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 import {Check} from 'typebox/value';
@@ -29,19 +29,19 @@ afterEach(async () => {
 
 /** `reloadGate` holds loading a backend again (after the first) until it resolves. */
 async function setup({reloadGate}: {reloadGate?: Promise<void>} = {}) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'pi-agent-socket-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'pi-session-socket-'));
   const workspaceDir = path.join(dir, 'workspace');
   await mkdir(workspaceDir);
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('test', workspaceDir);
   const backends: ControlledBackend[] = [];
-  const agents = new AgentManager(workspaces, async (id, cwd) => {
+  const sessions = new Sessions(workspaces, async (cwd, options) => {
     if (backends.length && reloadGate) await reloadGate;
-    const backend = new ControlledBackend(id, cwd);
+    const backend = new ControlledBackend(cwd, options);
     backends.push(backend);
     return backend;
   });
-  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
+  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, sessions});
   const sockets: WebSocket[] = [];
   cleanup.push(async () => {
     for (const socket of sockets) socket.terminate();
@@ -50,7 +50,7 @@ async function setup({reloadGate}: {reloadGate?: Promise<void>} = {}) {
   });
   const {token} = await server.auth.init(),
     address = await server.start();
-  const agent = await agents.create(workspace.id),
+  const session = await sessions.create(workspace.id),
     backend = backends[0];
   const publish = (event: AgentEvent) => backend.publish(event);
   async function connect() {
@@ -80,8 +80,8 @@ async function setup({reloadGate}: {reloadGate?: Promise<void>} = {}) {
     };
   }
   return {
-    agents,
-    agent,
+    sessions,
+    session,
     backend,
     backends,
     publish,
@@ -97,7 +97,7 @@ async function setup({reloadGate}: {reloadGate?: Promise<void>} = {}) {
         ).json()
       ).data.webSocketConnections,
     unload: () =>
-      fetch(`http://127.0.0.1:${address!.port}/api/v1/agents/${agent.agentId}`, {
+      fetch(`http://127.0.0.1:${address!.port}/api/v1/sessions/${session.sessionId}`, {
         method: 'DELETE',
         headers: {authorization: `Bearer ${token}`}
       })
@@ -143,8 +143,8 @@ const activeValue = {
 
 describe('WebSocket schema', () => {
   it('requires core state fields and validates activity', () => {
-    const state = {agentId: 'agent-a', sessionId: 'session-a', cwd: '/workspace', status: 'idle'};
-    const message = {type: 'agent_state', agentId: state.agentId, state};
+    const state = {sessionId: 'session-a', cwd: '/workspace', status: 'idle'};
+    const message = {type: 'session_state', sessionId: state.sessionId, state};
     expect(Check(schema, message)).toBe(true);
     expect(Check(schema, {...message, state: {...state, activity: activeValue}})).toBe(true);
     expect(
@@ -153,7 +153,7 @@ describe('WebSocket schema', () => {
         state: {...state, activity: {...activeValue, phase: {kind: 'nope', since: 1}}}
       })
     ).toBe(false);
-    for (const key of ['agentId', 'sessionId', 'cwd', 'status']) {
+    for (const key of ['sessionId', 'sessionId', 'cwd', 'status']) {
       const incomplete: Record<string, unknown> = {...state};
       delete incomplete[key];
       expect(Check(schema, {...message, state: incomplete})).toBe(false);
@@ -164,29 +164,28 @@ describe('WebSocket schema', () => {
     const call = {id: 'e1.0', kind: 'tool_call', title: 'bash', toolCallId: 't', size: 2, body: '{}'};
     const page = {items: [call], total: 1, start: 0, hasMore: false};
     for (const message of [
-      {type: 'focus', agentId: 'a', limit: 50},
+      {type: 'focus', sessionId: 'a', limit: 50},
       {
         type: 'focus_state',
-        agentId: 'a',
-        sessionId: 's',
+        sessionId: 'a',
         page,
         live: {text: 'hi', thinking: ''},
         dialogRequests: []
       },
-      {type: 'focus_error', agentId: 'a', error: {message: 'nope'}},
-      {type: 'delta', agentId: 'a', kind: 'text', delta: 'hi'},
-      {type: 'items', agentId: 'a', sessionId: 's', items: [call], clearLive: true},
-      {type: 'timeline_reset', agentId: 'a', sessionId: 's'},
-      {type: 'tool_output', agentId: 'a', toolCallId: 't', output: 'line'}
+      {type: 'focus_error', sessionId: 'a', error: {message: 'nope'}},
+      {type: 'delta', sessionId: 'a', kind: 'text', delta: 'hi'},
+      {type: 'items', sessionId: 'a', items: [call], clearLive: true},
+      {type: 'timeline_reset', sessionId: 'a'},
+      {type: 'tool_output', sessionId: 'a', toolCallId: 't', output: 'line'}
     ])
       expect(Check(schema, message)).toBe(true);
-    expect(Check(schema, {type: 'items', agentId: 'a', sessionId: 's', items: [{id: 'x'}]})).toBe(false);
+    expect(Check(schema, {type: 'items', sessionId: 'a', items: [{id: 'x'}]})).toBe(false);
   });
 });
 
 describe('authoritative activity state', () => {
   it('tracks parallel operations independently of LLM turns and clears them by ID', async () => {
-    const {agents, agent, backend, publish} = await setup();
+    const {sessions, session, backend, publish} = await setup();
     startWork(publish);
     publish({type: 'bash_execution_start', id: 'bash-2'});
     publish({type: 'bash_execution_update', id: 'bash-1', delta: 'output'});
@@ -196,7 +195,7 @@ describe('authoritative activity state', () => {
     publish({type: 'agent_settled'});
     expect((await backend.getState()).status).toBe('idle');
     // A pending dialog blocks the run, which is reported as waiting_for_user rather than idle.
-    expect(agents.snapshotState(agent.agentId)).toMatchObject({
+    expect(sessions.snapshotState(session.sessionId)).toMatchObject({
       status: 'waiting_for_user',
       activity: {
         run: null,
@@ -205,49 +204,49 @@ describe('authoritative activity state', () => {
         dialogs: [{requestId: 'dialog-1'}, {requestId: 'dialog-2'}]
       }
     });
-    expect(agents.get(agent.agentId).record).not.toHaveProperty('activity');
+    expect(sessions.get(session.sessionId).record).not.toHaveProperty('activity');
     publish({type: 'bash_execution_end', id: 'bash-2'});
     publish({type: 'extension_ui_response', requestId: 'dialog-2'});
     publish({type: 'bash_execution_end', id: 'unknown'});
-    expect(agents.snapshotState(agent.agentId).activity).toEqual(active);
+    expect(sessions.snapshotState(session.sessionId).activity).toEqual(active);
     publish({type: 'bash_execution_end', id: 'bash-1'});
     publish({type: 'extension_ui_response', requestId: 'dialog-1'});
-    expect(agents.snapshotState(agent.agentId).activity).toEqual(idle);
+    expect(sessions.snapshotState(session.sessionId).activity).toEqual(idle);
   });
 
   it('drops runtime activity on unload/restore and ignores late events from the old backend', async () => {
-    const {agents, agent, publish, workspaces} = await setup();
+    const {sessions, session, publish, workspaces} = await setup();
     startWork(publish);
-    const saved = {...agents.get(agent.agentId).record};
-    await agents.dispose(agent.agentId);
+    const saved = {...sessions.get(session.sessionId).record};
+    await sessions.dispose(session.sessionId);
     publish({type: 'bash_execution_update', id: 'bash-1', delta: 'late output'});
-    expect(agents.snapshotState(agent.agentId)).toMatchObject({status: 'unloaded', activity: idle});
-    const restored = new AgentManager(workspaces, () => {
+    expect(sessions.snapshotState(session.sessionId)).toMatchObject({status: 'unloaded', activity: idle});
+    const restored = new Sessions(workspaces, () => {
       throw Error('must remain unloaded');
     });
     await restored.restore([saved]);
-    expect(restored.snapshotState(agent.agentId)).toMatchObject({status: 'unloaded', activity: idle});
+    expect(restored.snapshotState(session.sessionId)).toMatchObject({status: 'unloaded', activity: idle});
   });
 });
 
 describe('overview stream', () => {
   it('starts with the state of every Agent, including pending dialog payloads', async () => {
-    const {agent, publish, connect} = await setup();
+    const {session, publish, connect} = await setup();
     startWork(publish);
     const client = await connect();
     client.send({type: 'subscribe_all'});
     await client.wait(m => m.type === 'subscribed_all');
-    expect(client.messages.map(m => m.type)).toEqual(['agent_state', 'call_queue', 'subscribed_all']);
+    expect(client.messages.map(m => m.type)).toEqual(['session_state', 'call_queue', 'subscribed_all']);
     const state = client.messages[0];
     expect(state).toMatchObject({
-      agentId: agent.agentId,
+      sessionId: session.sessionId,
       state: {status: 'waiting_for_user', activity: active}
     });
     expect(Check(schema, state)).toBe(true);
   });
 
   it('sends the current status with every event, and nothing a viewer alone needs', async () => {
-    const {agents, agent, publish, connect} = await setup();
+    const {sessions, session, publish, connect} = await setup();
     const client = await connect();
     client.send({type: 'subscribe_all'});
     await client.wait(m => m.type === 'subscribed_all');
@@ -257,7 +256,7 @@ describe('overview stream', () => {
     expect(await client.wait(m => m.event?.type === 'extension_ui_request')).toMatchObject({
       status: 'waiting_for_user'
     });
-    expect((await agents.state(agent.agentId)).status).toBe('waiting_for_user');
+    expect((await sessions.state(session.sessionId)).status).toBe('waiting_for_user');
     publish({type: 'extension_ui_response', requestId: 'dialog-1'});
     expect(await client.wait(m => m.event?.type === 'extension_ui_response')).toMatchObject({
       status: 'streaming'
@@ -269,32 +268,32 @@ describe('overview stream', () => {
     publish({type: 'bash_execution_start', id: 'b', command: 'ls'});
     publish({type: 'tool_execution_start', toolCallId: 't', toolName: 'read', args: {path: 'a'}});
     await client.barrier();
-    const types = client.messages.filter(m => m.type === 'agent_event').map(m => m.event.type);
+    const types = client.messages.filter(m => m.type === 'session_event').map(m => m.event.type);
     for (const type of ['message_end', 'bash_execution_start', 'tool_execution_start'])
       expect(types).not.toContain(type);
     expect(client.messages.some(m => ['delta', 'items'].includes(m.type))).toBe(false);
   });
 
   it('reports an Agent loaded on demand, so its status leaves unloaded', async () => {
-    const {agents, agent, connect} = await setup();
-    await agents.dispose(agent.agentId);
+    const {sessions, session, connect} = await setup();
+    await sessions.dispose(session.sessionId);
     const observer = await connect();
     observer.send({type: 'subscribe_all'});
     await observer.wait(m => m.type === 'subscribed_all');
-    const before = agents.get(agent.agentId).record.lastActiveAt;
+    const before = sessions.get(session.sessionId).record.lastActiveAt;
     await new Promise(resolve => setTimeout(resolve, 5));
-    await agents.timeline(agent.agentId);
-    expect(await observer.wait(m => m.event?.type === 'agent_loaded')).toMatchObject({status: 'idle'});
+    await sessions.timeline(session.sessionId);
+    expect(await observer.wait(m => m.event?.type === 'session_loaded')).toMatchObject({status: 'idle'});
     // Viewing is not activity: the list order must not change.
-    expect(agents.get(agent.agentId).record.lastActiveAt).toBe(before);
+    expect(sessions.get(session.sessionId).record.lastActiveAt).toBe(before);
   });
 
   it('moves an Agent up the list only when a run starts', async () => {
-    const {agents, agent, publish, connect} = await setup();
+    const {sessions, session, publish, connect} = await setup();
     const observer = await connect();
     observer.send({type: 'subscribe_all'});
     await observer.wait(m => m.type === 'subscribed_all');
-    const order = () => agents.get(agent.agentId).record.lastActiveAt,
+    const order = () => sessions.get(session.sessionId).record.lastActiveAt,
       created = order();
     await new Promise(resolve => setTimeout(resolve, 5));
     // During and after a run, and answering a dialog in it, are not a new run.
@@ -312,26 +311,26 @@ describe('overview stream', () => {
   });
 
   it('broadcasts unloading so other clients can clear activity without reconnecting', async () => {
-    const {agents, agent, publish, connect, unload, backends} = await setup();
+    const {sessions, session, publish, connect, unload, backends} = await setup();
     const observer = await connect();
     observer.send({type: 'subscribe_all'});
     await observer.wait(m => m.type === 'subscribed_all');
     startWork(publish);
     await observer.wait(m => m.event?.type === 'extension_ui_request');
     expect((await unload()).status).toBe(200);
-    expect(await observer.wait(m => m.event?.type === 'agent_unloaded')).toMatchObject({
-      type: 'agent_event',
-      agentId: agent.agentId,
+    expect(await observer.wait(m => m.event?.type === 'session_unloaded')).toMatchObject({
+      type: 'session_event',
+      sessionId: session.sessionId,
       status: 'unloaded'
     });
-    expect(agents.snapshotState(agent.agentId)).toMatchObject({status: 'unloaded', activity: idle});
+    expect(sessions.snapshotState(session.sessionId)).toMatchObject({status: 'unloaded', activity: idle});
     expect(backends).toHaveLength(1); // Observing unload must not reload the backend.
   });
 });
 
 describe('detail stream of the focused Agent', () => {
   it('answers focus with a snapshot, then sends only newer messages, in order', async () => {
-    const {agent, backend, publish, connect} = await setup();
+    const {session, backend, publish, connect} = await setup();
     backend.record({role: 'user', content: 'published'});
     publish({type: 'message_start', message: {role: 'assistant'}}); // Publishes what is recorded so far.
     publish({type: 'message_update', assistantMessageEvent: {type: 'thinking_delta', delta: 'hmm '}});
@@ -339,10 +338,10 @@ describe('detail stream of the focused Agent', () => {
     // Recorded but not yet published when the client focuses: the snapshot has it, nothing repeats it.
     backend.record({role: 'user', content: 'unpublished'});
     const client = await connect();
-    client.send({type: 'focus', agentId: agent.agentId, limit: 10});
+    client.send({type: 'focus', sessionId: session.sessionId, limit: 10});
     const focus = await client.wait(m => m.type === 'focus_state');
     expect(focus).toMatchObject({
-      agentId: agent.agentId,
+      sessionId: session.sessionId,
       page: {items: [{body: 'published'}, {body: 'unpublished'}], total: 2},
       live: {text: 'Hel', thinking: 'hmm '},
       dialogRequests: []
@@ -355,8 +354,7 @@ describe('detail stream of the focused Agent', () => {
     const items = await client.wait(m => m.type === 'items');
     expect(items).toEqual({
       type: 'items',
-      agentId: agent.agentId,
-      sessionId: focus.sessionId,
+      sessionId: session.sessionId,
       clearLive: true,
       items: [expect.objectContaining({id: `${entryId}.0`, kind: 'assistant', body: 'Hello'})]
     });
@@ -365,11 +363,11 @@ describe('detail stream of the focused Agent', () => {
   });
 
   it('streams a running tool output only to clients watching it, latest output per window', async () => {
-    const {agent, backend, publish, connect} = await setup();
+    const {session, backend, publish, connect} = await setup();
     const watcher = await connect(),
       other = await connect();
     for (const client of [watcher, other]) {
-      client.send({type: 'focus', agentId: agent.agentId});
+      client.send({type: 'focus', sessionId: session.sessionId});
       await client.wait(m => m.type === 'focus_state');
     }
     backend.record({role: 'assistant', content: [{type: 'toolCall', id: 'c', name: 'bash', arguments: {}}]});
@@ -405,9 +403,9 @@ describe('detail stream of the focused Agent', () => {
   });
 
   it('stops details when the focus moves away and resets the timeline when the branch changes', async () => {
-    const {agents, agent, backend, publish, connect} = await setup();
+    const {sessions, session, backend, publish, connect} = await setup();
     const client = await connect();
-    client.send({type: 'focus', agentId: agent.agentId});
+    client.send({type: 'focus', sessionId: session.sessionId});
     const focus = await client.wait(m => m.type === 'focus_state');
     const first = backend.record({role: 'user', content: 'one'});
     backend.record({role: 'user', content: 'two'});
@@ -416,27 +414,26 @@ describe('detail stream of the focused Agent', () => {
       'one',
       'two'
     ]);
-    await agents.navigate(agent.agentId, first);
+    await sessions.navigate(session.sessionId, first);
     expect(await client.wait(m => m.type === 'timeline_reset')).toEqual({
       type: 'timeline_reset',
-      agentId: agent.agentId,
-      sessionId: focus.sessionId
+      sessionId: session.sessionId
     });
-    client.send({type: 'focus', agentId: null});
+    client.send({type: 'focus', sessionId: null});
     await client.barrier();
     const count = client.messages.length;
-    await agents.command(agent.agentId, 'prompt', 'unseen');
+    await sessions.command(session.sessionId, 'prompt', 'unseen');
     await client.barrier();
     expect(client.messages.slice(count).map(m => m.type)).toEqual(['subscribed_drafts']);
   });
 
   it('keeps sending appended items to a viewer across an unload and reload of the Agent', async () => {
-    const {agents, agent, connect} = await setup();
+    const {sessions, session, connect} = await setup();
     const client = await connect();
-    client.send({type: 'focus', agentId: agent.agentId});
+    client.send({type: 'focus', sessionId: session.sessionId});
     await client.wait(m => m.type === 'focus_state');
-    await agents.dispose(agent.agentId);
-    await agents.command(agent.agentId, 'prompt', 'after reload');
+    await sessions.dispose(session.sessionId);
+    await sessions.command(session.sessionId, 'prompt', 'after reload');
     const items = await client.wait(
       m => m.type === 'items' && m.items.some((i: any) => i.body === 'after reload')
     );
@@ -445,29 +442,29 @@ describe('detail stream of the focused Agent', () => {
 
   it('leaves no listener behind when the socket closes while focus is loading the Agent', async () => {
     let release!: () => void;
-    const {agents, agent, connect, connections} = await setup({
+    const {sessions, session, connect, connections} = await setup({
       reloadGate: new Promise<void>(resolve => (release = resolve))
     });
-    await agents.dispose(agent.agentId);
+    await sessions.dispose(session.sessionId);
     const client = await connect();
-    client.send({type: 'focus', agentId: agent.agentId});
-    await vi.waitFor(() => expect(agents.get(agent.agentId).record.status).toBe('starting'));
+    client.send({type: 'focus', sessionId: session.sessionId});
+    await vi.waitFor(() => expect(sessions.get(session.sessionId).record.status).toBe('starting'));
     client.socket.close();
     // The server has handled the close before the Agent finishes loading.
     await vi.waitFor(async () => expect(await connections()).toBe(0));
     release();
-    await vi.waitFor(() => expect(agents.isLoaded(agent.agentId)).toBe(true));
+    await vi.waitFor(() => expect(sessions.isLoaded(session.sessionId)).toBe(true));
     await new Promise(resolve => setTimeout(resolve, 10));
-    expect((agents as any).detailListeners.get(agent.agentId)?.size ?? 0).toBe(0);
+    expect((sessions as any).detailListeners.get(session.sessionId)?.size ?? 0).toBe(0);
   });
 
   it('reports a focus that cannot load', async () => {
     const {connect} = await setup();
     const client = await connect();
-    client.send({type: 'focus', agentId: 'agent-missing'});
+    client.send({type: 'focus', sessionId: 'session-missing'});
     expect(await client.wait(m => m.type === 'focus_error')).toMatchObject({
-      agentId: 'agent-missing',
-      error: {code: 'AGENT_NOT_FOUND'}
+      sessionId: 'session-missing',
+      error: {code: 'SESSION_NOT_FOUND'}
     });
   });
 });

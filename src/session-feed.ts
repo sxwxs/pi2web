@@ -1,11 +1,11 @@
-import type {AgentEvent} from './agents.js';
+import type {AgentEvent} from './sessions.js';
 import {buildTimeline, contentText, pageTimeline, type TimelineEntry, type TimelineItem} from './timeline.js';
 
 /** What a backend exposes of its session for the timeline. */
 export type TimelineSource = {sessionId: string; leafId: string | null; entries(): TimelineEntry[]};
 
 /**
- * Messages for clients viewing one Agent in detail. A client starts from snapshot(), taken
+ * Messages for clients viewing one session in detail. A client starts from snapshot(), taken
  * synchronously when it subscribes, so every message after it is new to the client and needs
  * no numbering: items only ever append, and anything else is a reset.
  */
@@ -27,7 +27,7 @@ type Published = {sessionId: string; leafId: string | null; ids: string[]};
  * Turns one backend's raw events into the detail stream. After any event, if the session's
  * leaf moved, the branch is projected again and the items after the published ones are sent.
  */
-export class AgentFeed {
+export class SessionFeed {
   private published: Published;
   private live = {active: false, text: '', thinking: ''};
   private clearLive = false;

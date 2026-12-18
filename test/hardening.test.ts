@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WebSocket} from 'ws';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 
 let server: RemotePiServer | undefined;
@@ -21,7 +21,7 @@ const start = async () => {
     port: 0,
     dataDir,
     workspaces,
-    agents: new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd))
+    sessions: new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options))
   });
   const auth = await server.auth.init(),
     address = await server.start();
@@ -63,9 +63,9 @@ describe('pairing rate limit', () => {
 describe('request body handling', () => {
   it('decodes multi-byte bodies that span chunk boundaries', async () => {
     const {base, token} = await start();
-    const agent = (
+    const session = (
       await (
-        await fetch(base + '/api/v1/agents', {
+        await fetch(base + '/api/v1/sessions', {
           method: 'POST',
           headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
           body: JSON.stringify({workspaceId: 'ws', relativeCwd: '.'})
@@ -73,7 +73,7 @@ describe('request body handling', () => {
       ).json()
     ).data;
     const message = '中文提示😀'.repeat(20000);
-    const response = await fetch(`${base}/api/v1/agents/${agent.agentId}/prompt`, {
+    const response = await fetch(`${base}/api/v1/sessions/${session.sessionId}/prompt`, {
       method: 'POST',
       headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
       body: JSON.stringify({message})
@@ -81,7 +81,7 @@ describe('request body handling', () => {
     expect(response.status).toBe(200);
     const timeline = (
       await (
-        await fetch(`${base}/api/v1/agents/${agent.agentId}/timeline`, {
+        await fetch(`${base}/api/v1/sessions/${session.sessionId}/timeline`, {
           headers: {authorization: `Bearer ${token}`}
         })
       ).json()

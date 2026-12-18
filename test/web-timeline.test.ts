@@ -137,8 +137,8 @@ function setup(olderPages: any[] = []) {
   const state: any = {
     followOutput: true,
     messagesScrollTop: 0,
-    selectedKind: 'agent',
-    agent: {agentId: 'bk:agent-a', backendId: 'bk'},
+    selectedKind: 'session',
+    session: {sessionKey: 'bk:session-a', backendId: 'bk'},
     timeline: null,
     timelineCache: new Map(),
     itemBodies: new Map(),
@@ -149,7 +149,7 @@ function setup(olderPages: any[] = []) {
     optimistic: [],
     uncertainSends: new Map()
   };
-  const requestAgent = vi.fn(async (_agentId: string, url: string) => {
+  const requestSession = vi.fn(async (_sessionId: string, url: string) => {
     if (url.startsWith('/timeline')) return olderPages.shift();
     return {body: `full body of ${url.split('/').pop()}`};
   });
@@ -165,7 +165,7 @@ function setup(olderPages: any[] = []) {
       state,
       $: (id: string) => (id === 'jumpToLatest' ? jump : messages),
       window: {},
-      requestAgent,
+      requestSession,
       sendFocused,
       sendFocus,
       restoreExtensionRequests,
@@ -186,10 +186,11 @@ function setup(olderPages: any[] = []) {
   const summary = (id: string) => card(id).querySelector('.summary-text')!.textContent;
   const body = (id: string) => card(id).querySelector('.msg-content')!.textContent;
   const ids = () => messages.children.map(el => el.dataset.itemId).filter(Boolean);
-  const detail = (message: any) => api.handleDetail({agentId: 'bk:agent-a', sessionId: 's1', ...message});
+  const detail = (message: any) =>
+    api.handleDetail({sessionKey: 'bk:session-a', sessionId: 's1', ...message});
   /** Select the Agent and deliver the snapshot the server answers `focus` with. */
   const open = (items: any[], extra: any = {}) => {
-    api.loadTimeline(state.agent);
+    api.loadTimeline(state.session);
     detail({
       type: 'focus_state',
       page: {items, total: items.length, start: 0, hasMore: false},
@@ -198,7 +199,7 @@ function setup(olderPages: any[] = []) {
     });
   };
   const running = (toolCallId: string) =>
-    state.activities.set('bk:agent-a', {
+    state.activities.set('bk:session-a', {
       run: {startedAt: 1},
       phase: {kind: 'running_tools', since: 1, tools: [{toolCallId, toolName: 'bash', since: 1}]}
     });
@@ -207,7 +208,7 @@ function setup(olderPages: any[] = []) {
     jump,
     state,
     markViewedSeen,
-    requestAgent,
+    requestSession,
     sendFocused,
     sendFocus,
     restoreExtensionRequests,
@@ -260,11 +261,11 @@ describe('timeline rendering', () => {
     await vi.waitFor(() =>
       expect(ui.body('e2.0')).toBe('{"command": "npm test"}\n\n— 结果 —\nfull body of e3')
     );
-    expect(ui.requestAgent).toHaveBeenCalledExactlyOnceWith('bk:agent-a', '/sessions/s1/items/e3');
+    expect(ui.requestSession).toHaveBeenCalledExactlyOnceWith('bk:session-a', '/items/e3');
     ui.card('e2.0').open = false;
     ui.card('e2.0').open = true;
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(ui.requestAgent).toHaveBeenCalledOnce();
+    expect(ui.requestSession).toHaveBeenCalledOnce();
   });
 
   it('shows a call as running from the activity, watches it while expanded, and completes it with its result', async () => {
@@ -276,7 +277,7 @@ describe('timeline rendering', () => {
     expect(ui.sendFocused).toHaveBeenCalledWith({type: 'watch', toolCallId: 'c1'});
     ui.detail({type: 'tool_output', toolCallId: 'c1', output: 'PASS 3'});
     expect(ui.body('e2.0')).toBe('{"command": "npm test"}\n\n— 输出 —\nPASS 3');
-    ui.state.activities.set('bk:agent-a', {run: {startedAt: 1}, phase: {kind: 'waiting_llm', since: 2}});
+    ui.state.activities.set('bk:session-a', {run: {startedAt: 1}, phase: {kind: 'waiting_llm', since: 2}});
     ui.detail({type: 'items', items: [{...result, size: 2, body: 'ok'}]});
     expect(ui.summary('e2.0')).toBe('✓ bash · npm test');
     expect(ui.sendFocused).toHaveBeenLastCalledWith({type: 'unwatch', toolCallId: 'c1'});
@@ -290,13 +291,13 @@ describe('timeline rendering', () => {
   it('tells calls waiting in the run going on from ones that never finished', () => {
     const ui = setup();
     const old = {...call, id: 'e0.0', toolCallId: 'c0'};
-    ui.state.activities.set('bk:agent-a', {run: {startedAt: 1}, phase: {kind: 'waiting_llm', since: 1}});
+    ui.state.activities.set('bk:session-a', {run: {startedAt: 1}, phase: {kind: 'waiting_llm', since: 1}});
     ui.open([old, user, call]);
     expect(ui.summary('e0.0')).toBe('⊘ bash · npm test · 未完成');
     expect(ui.summary('e2.0')).toBe('⋯ bash · npm test · 等待执行');
     // The run ends without a result: the call did not finish.
-    ui.state.activities.delete('bk:agent-a');
-    ui.refreshToolCards('bk:agent-a');
+    ui.state.activities.delete('bk:session-a');
+    ui.refreshToolCards('bk:session-a');
     expect(ui.summary('e2.0')).toBe('⊘ bash · npm test · 未完成');
   });
 
@@ -325,7 +326,7 @@ describe('timeline rendering', () => {
     const ui = setup();
     ui.open([user]);
     ui.state.timeline = null;
-    ui.loadTimeline(ui.state.agent);
+    ui.loadTimeline(ui.state.session);
     expect(ui.ids()).toEqual(['e1']); // Cached, before the server answered.
     ui.detail({type: 'items', items: [{id: 'old', kind: 'user', size: 1, body: 'x'}]});
     expect(ui.ids()).toEqual(['e1']);
@@ -336,7 +337,7 @@ describe('timeline rendering', () => {
       dialogRequests: [{requestId: 'q'}]
     });
     expect(ui.ids()).toEqual([]);
-    expect(ui.restoreExtensionRequests).toHaveBeenCalledWith('bk:agent-a', {
+    expect(ui.restoreExtensionRequests).toHaveBeenCalledWith('bk:session-a', {
       dialogRequests: [{requestId: 'q'}]
     });
   });
@@ -345,24 +346,24 @@ describe('timeline rendering', () => {
     'keeps delivery notices through offline Agent switches and reconnect (cached: %s)',
     cached => {
       const ui = setup();
-      const agent = ui.state.agent;
-      ui.showUncertainSend.mockImplementation((_agentId, text) =>
+      const session = ui.state.session;
+      ui.showUncertainSend.mockImplementation((_sessionId, text) =>
         ui.addCard('送达状态未知', text, 'error', true)
       );
-      ui.state.uncertainSends.set(agent.agentId, ['check delivery']);
+      ui.state.uncertainSends.set(session.sessionKey, ['check delivery']);
       ui.open([user]);
       expect(ui.messages.querySelectorAll('.error')).toHaveLength(1);
 
       ui.sendFocus.mockReturnValue(false); // No snapshot can arrive while offline.
-      ui.state.agent = {agentId: 'bk:agent-b', backendId: 'bk'};
-      ui.loadTimeline(ui.state.agent);
+      ui.state.session = {sessionKey: 'bk:session-b', backendId: 'bk'};
+      ui.loadTimeline(ui.state.session);
       expect(ui.messages.querySelectorAll('.error')).toHaveLength(0);
-      if (!cached) ui.state.timelineCache.delete(agent.agentId);
-      ui.state.agent = agent;
+      if (!cached) ui.state.timelineCache.delete(session.sessionKey);
+      ui.state.session = session;
       ui.showUncertainSend.mockClear();
-      ui.loadTimeline(agent);
+      ui.loadTimeline(session);
       expect(ui.state.timeline.ready).toBe(false);
-      expect(ui.showUncertainSend).toHaveBeenCalledExactlyOnceWith(agent.agentId, 'check delivery');
+      expect(ui.showUncertainSend).toHaveBeenCalledExactlyOnceWith(session.sessionKey, 'check delivery');
       expect(ui.messages.querySelectorAll('.error')).toHaveLength(1);
       expect(ui.messages.querySelector('.error')!.querySelector('.msg-content')!.textContent).toBe(
         'check delivery'
@@ -374,11 +375,11 @@ describe('timeline rendering', () => {
         page: {items: [user], total: 1, start: 0, hasMore: false},
         live: null
       });
-      expect(ui.showUncertainSend).toHaveBeenCalledExactlyOnceWith(agent.agentId, 'check delivery');
+      expect(ui.showUncertainSend).toHaveBeenCalledExactlyOnceWith(session.sessionKey, 'check delivery');
       expect(ui.messages.querySelectorAll('.error')).toHaveLength(1); // Snapshot replaces, not duplicates.
-      expect(ui.requestAgent).not.toHaveBeenCalled();
+      expect(ui.requestSession).not.toHaveBeenCalled();
       expect(ui.sendFocused).not.toHaveBeenCalled();
-      expect(ui.state.uncertainSends.get(agent.agentId)).toEqual(['check delivery']);
+      expect(ui.state.uncertainSends.get(session.sessionKey)).toEqual(['check delivery']);
     }
   );
 
@@ -404,7 +405,7 @@ describe('timeline rendering', () => {
     // Disabled until the page arrives, so a double click or k held at the top asks for it only once.
     expect((button as any).disabled).toBe(true);
     await vi.waitFor(() => expect(ui.ids()).toEqual(['e0', 'e1']));
-    expect(ui.requestAgent).toHaveBeenLastCalledWith('bk:agent-a', '/timeline?limit=50&before=e1');
+    expect(ui.requestSession).toHaveBeenLastCalledWith('bk:session-a', '/timeline?limit=50&before=e1');
   });
 });
 
@@ -520,7 +521,7 @@ describe('following the newest output', () => {
     ui.detail({type: 'focus_state', page: {items: [user], total: 1, start: 0, hasMore: false}, live: null});
     expect(ui.messages.scrollTop).toBe(100);
     expect(ui.jump.classList.contains('has-new')).toBe(false);
-    ui.loadTimeline(ui.state.agent);
+    ui.loadTimeline(ui.state.session);
     expect(ui.state.followOutput).toBe(true);
     expect(ui.messages.scrollTop).toBe(600);
   });
@@ -528,13 +529,13 @@ describe('following the newest output', () => {
   it('keeps a scrolled-up reader in place through a reconnect, and a following one at the end', () => {
     const ui = opened();
     ui.scrollTo(100);
-    ui.loadTimeline(ui.state.agent, false); // What a reconnect does.
+    ui.loadTimeline(ui.state.session, false); // What a reconnect does.
     expect(ui.messages.scrollTop).toBe(100);
     expect(ui.state.followOutput).toBe(false);
     expect(ui.jump.hidden).toBe(false);
     ui.followLatest(true);
     ui.grow();
-    ui.loadTimeline(ui.state.agent, false);
+    ui.loadTimeline(ui.state.session, false);
     expect(ui.messages.scrollTop).toBe(900);
   });
 });
@@ -575,7 +576,7 @@ describe('opening a Session at its last message', () => {
     ui.open([user, reply]);
     ui.state.timeline = null;
     ui.messages.scrollTop = 0;
-    ui.loadTimeline(ui.state.agent);
+    ui.loadTimeline(ui.state.session);
     expect(ui.card('e4').open).toBe(true); // The cached last message, at once.
     expect(ui.messages.scrollTop).toBe(1192);
     layout.set('e6', 1500);
@@ -629,10 +630,10 @@ describe('opening a Session at its last message', () => {
   it('still reveals a Session opened before its socket connected, as when the page loads', () => {
     const ui = tall(1200);
     ui.sendFocus.mockReturnValue(false);
-    ui.loadTimeline(ui.state.agent);
+    ui.loadTimeline(ui.state.session);
     expect(ui.messages.textContent).toBe('等待连接 backend…');
     ui.sendFocus.mockReturnValue(true);
-    ui.reconnectTimeline(ui.state.agent);
+    ui.reconnectTimeline(ui.state.session);
     expect(ui.sendFocus).toHaveBeenLastCalledWith(true);
     ui.detail({
       type: 'focus_state',
@@ -643,7 +644,7 @@ describe('opening a Session at its last message', () => {
     // Once open, a reconnect reloads it and the reader keeps their place.
     ui.messages.scrollTop = 300;
     ui.onMessagesScroll();
-    ui.reconnectTimeline(ui.state.agent);
+    ui.reconnectTimeline(ui.state.session);
     expect(ui.messages.scrollTop).toBe(300);
     ui.detail({
       type: 'focus_state',

@@ -7,7 +7,7 @@ import {
   voiceCorrectionContext,
   VOICE_CORRECTION_CONTEXT_LIMITS
 } from '../src/voice-correction-context.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {WorkspaceStore} from '../src/workspaces.js';
 import {RemotePiServer} from '../src/server.js';
 import type {TimelineEntry} from '../src/timeline.js';
@@ -152,8 +152,8 @@ describe('current-branch context API', () => {
         return {cancelled: false};
       }
     }
-    const agents = new AgentManager(workspaces, (id, cwd) => {
-      const backend = new ContextBackend(id, cwd);
+    const sessions = new Sessions(workspaces, (cwd, options) => {
+      const backend = new ContextBackend(cwd, options);
       if (backends.length) backend.currentBranch = [message('other', 'user', 'OTHER_AGENT_SECRET')];
       backends.push(backend);
       return backend;
@@ -170,7 +170,7 @@ describe('current-branch context API', () => {
       port: 0,
       dataDir,
       workspaces,
-      agents,
+      sessions,
       voiceCorrectionFetcher: fetcher
     });
     cleanups.push(() => server.stop());
@@ -187,9 +187,9 @@ describe('current-branch context API', () => {
       return {status: response.status, body: (await response.json()) as any};
     };
     const workspace = (await call('/api/v1/workspaces', 'POST', {label: 'ws', rootPath: dataDir})).body.data;
-    const agent = (await call('/api/v1/agents', 'POST', {workspaceId: workspace.id})).body.data;
-    await call('/api/v1/agents', 'POST', {workspaceId: workspace.id});
-    const url = `/api/v1/agents/${agent.agentId}/voice-correction-context`;
+    const session = (await call('/api/v1/sessions', 'POST', {workspaceId: workspace.id})).body.data;
+    await call('/api/v1/sessions', 'POST', {workspaceId: workspace.id});
+    const url = `/api/v1/sessions/${session.sessionId}/voice-correction-context`;
     const data = (await call(url)).body.data;
     expect(data).toEqual({sessionId: 'current-session', context: expected});
     await call('/api/v1/voice-correction', 'PUT', {enabled: true, includeContext: true});
@@ -211,9 +211,9 @@ describe('current-branch context API', () => {
     expect(JSON.parse(privateRequest.messages[1].content)).toEqual({original: '语音原文'});
     expect((await call(url, 'GET', undefined, voiceToken)).status).toBe(403);
     expect((await call(url, 'GET', undefined, 'wrong')).status).toBe(401);
-    expect((await call('/api/v1/agents/missing/voice-correction-context')).status).toBe(404);
-    await agents.navigate(agent.agentId, 'u1');
+    expect((await call('/api/v1/sessions/missing/voice-correction-context')).status).toBe(404);
+    await sessions.navigate(session.sessionId, 'u1');
     expect((await call(url)).body.data.context).toEqual({firstUserMessage: expected.firstUserMessage});
-    expect(agents.list()).toHaveLength(2);
+    expect(sessions.list()).toHaveLength(2);
   });
 });

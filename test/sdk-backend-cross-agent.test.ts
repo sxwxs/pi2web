@@ -103,7 +103,7 @@ async function open(dir: string, crossAgent: CrossAgentSwitch, sessionFile?: str
     resourceLoader,
     customTools: [work]
   });
-  const backend = await SdkBackend.fromSession(session, 'agent-a', dir, crossAgent);
+  const backend = await SdkBackend.fromSession(session, dir, crossAgent);
   cleanups.push(() => backend.dispose());
   const requests: ReturnType<typeof offered>[] = [];
   /** A scripted reply that records what its request offered. */

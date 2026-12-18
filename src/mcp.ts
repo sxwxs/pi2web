@@ -14,7 +14,7 @@ import {
  * a project entry without `command`, `url`, or `type` only overrides `enabled`, `exposure` and
  * `toolExposure` of the global server with the same name. The files are read and written here instead of
  * through Pi, which keeps those functions internal. A session reads them when it starts, so a change
- * applies the next time an Agent is loaded.
+ * applies the next time a session is loaded.
  */
 export type McpServerSummary = {
   name: string;

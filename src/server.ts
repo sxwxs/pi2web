@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocketServer, WebSocket} from 'ws';
 import {AuthStore} from './auth.js';
 import {WorkspaceStore, type Workspace} from './workspaces.js';
-import {AgentManager} from './agents.js';
+import {Sessions} from './sessions.js';
 import {createSdkBackend} from './sdk-backend.js';
 import {TerminalManager} from './terminals.js';
 import {MetadataStore} from './metadata-store.js';
@@ -38,9 +38,9 @@ import {
 } from './http/utils.js';
 import {serveWebAsset} from './http/web-assets.js';
 import {LoginLimiter} from './http/login-limiter.js';
-import {handleAgentSocket, PROTOCOL_VERSION} from './ws/agent-socket.js';
+import {handleSessionSocket, PROTOCOL_VERSION} from './ws/session-socket.js';
 import {handleTerminalSocket} from './ws/terminal-socket.js';
-import {handleAgentRoutes} from './http/agent-routes.js';
+import {handleSessionRoutes} from './http/session-routes.js';
 import {handleMailSettingsRoutes} from './http/mail-settings-routes.js';
 import {handleWorkspaceRoutes} from './http/workspace-routes.js';
 import {handleSystemPromptRoutes} from './http/system-prompt-routes.js';
@@ -52,7 +52,7 @@ export type ServerOptions = {
   allowInsecureNoAuth?: boolean;
   dataDir?: string;
   workspaces?: WorkspaceStore;
-  agents?: AgentManager;
+  sessions?: Sessions;
   terminals?: TerminalManager;
   voice?: VoiceManager;
   sessionNamer?: SessionNamer;
@@ -65,11 +65,11 @@ export type ServerOptions = {
   followUpFetcher?: typeof fetch;
   voiceCorrectionApiKey?: string;
   voiceCorrectionFetcher?: typeof fetch;
-  /** Override the debounce of completion notifications to watching Agents (ms). */
+  /** Override the debounce of completion notifications to watching sessions (ms). */
   watchDebounceMs?: number;
   /** Override scheduler polling tick interval (ms). */
   schedulerTickMs?: number;
-  /** Tests replace the Pi session behind Agent calls, and the grace period before one rings. */
+  /** Tests replace the Pi session behind calls, and the grace period before one rings. */
   callConversationFactory?: ConversationFactory;
   callRingDelayMs?: number;
 };
@@ -79,7 +79,7 @@ export class RemotePiServer {
   wss: WebSocketServer;
   auth: AuthStore;
   workspaces: WorkspaceStore;
-  agents: AgentManager;
+  sessions: Sessions;
   terminals: TerminalManager;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
@@ -99,7 +99,7 @@ export class RemotePiServer {
   private unsubscribeMetadata?: () => void;
   private sessionIndexTimes = new Map<string, number>();
   private sessionIndexJobs = new Map<string, Promise<void>>();
-  private agentIndexJobs = new Map<string, Promise<void>>();
+  private openSessionIndexJobs = new Map<string, Promise<void>>();
   private voice?: VoiceManager;
   readonly sottoStt: SottoSttService;
   readonly voiceCorrection: VoiceCorrectionService;
@@ -129,34 +129,31 @@ export class RemotePiServer {
     this.voice = options.voice;
     this.sessionNamer = options.sessionNamer;
     this.mailNotifier = options.mailNotifier;
-    this.agents =
-      options.agents ??
-      new AgentManager(this.workspaces, (agentId, cwd, sessionFile, backendOptions) =>
-        // Every Agent can turn cross-agent communication on, so every session gets the (inactive) tools.
-        createSdkBackend(agentId, cwd, sessionFile, {
-          ...backendOptions,
-          crossAgentBridge: this.crossAgentToolBridge()
-        })
+    this.sessions =
+      options.sessions ??
+      new Sessions(this.workspaces, (cwd, backendOptions) =>
+        // Every session can turn cross-agent communication on, so every session gets the (inactive) tools.
+        createSdkBackend(cwd, {...backendOptions, crossAgentBridge: this.crossAgentToolBridge()})
       );
     this.watchHub = new WatchHub({
-      agents: this.agents,
+      sessions: this.sessions,
       debounceMs: options.watchDebounceMs,
       log: message => console.error(message)
     });
     this.schedules = new ScheduleManager({
       connection: () => this.metadata.connection,
       schedulesDir: path.join(this.dataDir, SCHEDULES_DIR),
-      agents: this.agents,
+      sessions: this.sessions,
       workspaces: this.workspaces,
       metadata: this.metadata,
       templates: this.templates,
       mailNotifier: this.mailNotifier,
-      onAgentRemoved: agentId => this.agentRemoved(agentId),
+      onSessionRemoved: sessionId => this.sessionRemoved(sessionId),
       tickMs: options.schedulerTickMs,
       log: message => console.error(message)
     });
     this.crossAgentService = new CrossAgentService({
-      agents: this.agents,
+      sessions: this.sessions,
       workspaces: this.workspaces,
       metadata: this.metadata,
       templates: this.templates,
@@ -164,20 +161,20 @@ export class RemotePiServer {
       schedules: this.schedules,
       followUp: this.followUp,
       ensureSessionIndex: (workspace, cwd, force) => this.ensureSessionIndex(workspace, cwd, force),
-      indexAgentSession: agentId => this.indexAgentSession(agentId),
-      recordUserPrompt: (agentId, text) => {
-        this.voice?.recordUserPrompt(agentId, text);
-        this.sessionNamer?.recordUserPrompt(agentId, text);
+      indexOpenSession: sessionId => this.indexOpenSession(sessionId),
+      recordUserPrompt: (sessionId, text) => {
+        this.voice?.recordUserPrompt(sessionId, text);
+        this.sessionNamer?.recordUserPrompt(sessionId, text);
       },
-      onAgentRemoved: agentId => this.agentRemoved(agentId)
+      onSessionRemoved: sessionId => this.sessionRemoved(sessionId)
     });
     this.calls = new AgentCallService({
-      agents: this.agents,
+      sessions: this.sessions,
       unseen: this.unseen,
       metadata: this.metadata,
       callsDir: path.join(this.dataDir, CALLS_DIR),
       readSession: input => this.crossAgentService.readSession(input),
-      sendToAgent: (agentId, message) => this.sendPrompt(agentId, message),
+      sendToSession: (sessionId, message) => this.sendPrompt(sessionId, message),
       createConversation: options.callConversationFactory,
       ringDelayMs: options.callRingDelayMs,
       log: message => console.error(message)
@@ -197,9 +194,9 @@ export class RemotePiServer {
           decodeURIComponent(match[1])
         );
       else
-        handleAgentSocket(
+        handleSessionSocket(
           {
-            agents: this.agents,
+            sessions: this.sessions,
             drafts: this.drafts,
             watchHub: this.watchHub,
             schedules: this.schedules,
@@ -230,10 +227,14 @@ export class RemotePiServer {
       );
     if (this.allowInsecureNoAuth)
       console.warn(
-        'WARNING: --allow-insecure-no-auth disables loopback bind and Host/Origin restrictions. Anyone who can reach this server, including through a web page, can access workspaces and control agents and terminals without a pairing code. Use only on a trusted, access-controlled network.'
+        'WARNING: --allow-insecure-no-auth disables loopback bind and Host/Origin restrictions. Anyone who can reach this server, including through a web page, can access workspaces and control sessions and terminals without a pairing code. Use only on a trusted, access-controlled network.'
       );
     const first: {token?: string} = this.noAuth ? {} : await this.auth.init();
     this.metadata.init();
+    this.sessions.useStore({
+      archived: sessionId => this.metadata.archivedSession(sessionId),
+      reopened: sessionId => this.metadata.reopenSession(sessionId)
+    });
     this.schedules.init();
     this.sottoStt.load();
     this.voiceCorrection.load();
@@ -256,45 +257,45 @@ export class RemotePiServer {
     await this.loadMetadata();
     this.unseen.init(
       this.metadata.connection,
-      this.agents.list().map(agent => agent.agentId)
+      this.sessions.list().map(session => session.sessionId)
     );
     this.calls.init();
     this.watchHub.start();
     this.schedules.start();
-    this.unsubscribeMetadata = this.agents.subscribeAll((agentId, event) => {
-      const record = this.agents.get(agentId).record;
+    this.unsubscribeMetadata = this.sessions.subscribeAll((sessionId, event) => {
+      const record = this.sessions.get(sessionId).record;
       const applyName = async (name: string) => {
-        if (this.agents.get(agentId).record.sessionName?.trim()) return;
-        await this.agents.setSessionName(agentId, name);
-        this.metadata.saveAgent(this.agents.get(agentId).record);
+        if (this.sessions.get(sessionId).record.sessionName?.trim()) return;
+        await this.sessions.setSessionName(sessionId, name);
+        this.metadata.saveSession(this.sessions.get(sessionId).record);
       };
       // The namer owns naming whenever it is enabled, so the voice summary never races it for the same name.
-      this.sessionNamer?.handleAgentEvent(agentId, event.event, {
+      this.sessionNamer?.handleAgentEvent(sessionId, event.event, {
         sessionName: record.sessionName,
         setSessionName: applyName
       });
-      if (!this.schedules.isScheduledAgent(agentId)) {
-        this.voice?.handleAgentEvent(agentId, event.event, {
+      if (!this.schedules.isScheduledSession(sessionId)) {
+        this.voice?.handleAgentEvent(sessionId, event.event, {
           sessionName: record.sessionName,
           ...(this.sessionNamer ? {} : {setSessionName: applyName})
         });
-        this.mailNotifier?.handleAgentEvent(agentId, event.event, {
+        this.mailNotifier?.handleAgentEvent(sessionId, event.event, {
           sessionName: record.sessionName,
           workspaceLabel: record.workspaceId ? this.workspaces.get(record.workspaceId)?.label : undefined,
           cwd: record.cwd
         });
-        this.followUp.handleAgentEvent(agentId, event.event);
-        this.unseen.handleAgentEvent(agentId, event.event);
+        this.followUp.handleAgentEvent(sessionId, event.event);
+        this.unseen.handleAgentEvent(sessionId, event.event);
       }
       if (
         ['message_end', 'agent_end', 'agent_settled', 'session_info_changed'].includes(
           String(event.event.type)
         )
       ) {
-        const record = this.agents.get(agentId).record;
-        this.metadata.scheduleAgent(record);
+        const record = this.sessions.get(sessionId).record;
+        this.metadata.scheduleSession(record);
         if (['agent_end', 'agent_settled', 'session_info_changed'].includes(String(event.event.type)))
-          void this.indexAgentSession(agentId);
+          void this.indexOpenSession(sessionId);
       }
     });
     if (first.token) console.log(`Remote Pi pairing code (shown once; save it securely): ${first.token}`);
@@ -313,32 +314,31 @@ export class RemotePiServer {
       console.error(`Unable to record prompt history: ${(error as Error).message}`);
     }
   }
-  /** Every way an Agent is archived (Web UI, another Agent, scheduler) ends what refers to it. */
-  private agentRemoved(agentId: string) {
-    this.watchHub.handleAgentRemoved(agentId);
-    this.unseen.forget(agentId);
-    this.calls.handleAgentRemoved(agentId);
+  /** Every way a session is archived (Web UI, another session, scheduler) ends what refers to it. */
+  private sessionRemoved(sessionId: string) {
+    this.watchHub.handleSessionRemoved(sessionId);
+    this.unseen.forget(sessionId);
+    this.calls.handleSessionRemoved(sessionId);
   }
-  /** A message the user confirmed on a call: sent like a typed prompt, queued while the Agent runs. */
-  private async sendPrompt(agentId: string, message: string) {
+  /** A message the user confirmed on a call: sent like a typed prompt, queued while the session runs. */
+  private async sendPrompt(sessionId: string, message: string) {
     this.recordPrompt(message);
-    this.voice?.recordUserPrompt(agentId, message);
-    this.sessionNamer?.recordUserPrompt(agentId, message);
-    return (await this.agents.submitCommand(agentId, 'prompt', message)) ?? 'handled';
+    this.voice?.recordUserPrompt(sessionId, message);
+    this.sessionNamer?.recordUserPrompt(sessionId, message);
+    return (await this.sessions.submitCommand(sessionId, 'prompt', message)) ?? 'handled';
   }
-  /** In-process bridge behind every Agent's cross-agent tools. Reuses server services directly without HTTP/tokens. */
+  /** In-process bridge behind every session's cross-agent tools. Reuses server services directly without HTTP/tokens. */
   crossAgentToolBridge(): CrossAgentToolBridge {
     return {
       listWorkspaces: () => this.crossAgentService.listWorkspaces(),
       listModels: (callerId, input) => this.crossAgentService.listModels(callerId, input),
       listTemplates: () => this.crossAgentService.listTemplates(),
-      listAgents: (callerId, filter) => this.crossAgentService.listAgents(callerId, filter),
-      searchSessions: (callerId, input) => this.crossAgentService.searchSessions(callerId, input),
+      listSessions: (callerId, input) => this.crossAgentService.listSessions(callerId, input),
       readSession: input => this.crossAgentService.readSession(input),
-      createWorker: (callerId, input) => this.crossAgentService.createWorker(callerId, input),
+      createSession: (callerId, input) => this.crossAgentService.createSession(callerId, input),
       sendMessage: (callerId, input) => this.crossAgentService.sendMessage(callerId, input),
-      watchAgents: (callerId, input) => this.crossAgentService.watchAgents(callerId, input),
-      controlAgent: (callerId, input) => this.crossAgentService.controlAgent(callerId, input),
+      watchSessions: (callerId, input) => this.crossAgentService.watchSessions(callerId, input),
+      controlSession: (callerId, input) => this.crossAgentService.controlSession(callerId, input),
       listSchedules: () => this.crossAgentService.listSchedules(),
       listScheduleRuns: (taskId, limit) => this.crossAgentService.listScheduleRuns(taskId, limit),
       createSchedule: (callerId, input) => this.crossAgentService.createSchedule(callerId, input),
@@ -359,10 +359,10 @@ export class RemotePiServer {
     this.followUp.close();
     this.unseen.close();
     await this.mailNotifier?.close();
-    await Promise.allSettled([...this.sessionIndexJobs.values(), ...this.agentIndexJobs.values()]);
+    await Promise.allSettled([...this.sessionIndexJobs.values(), ...this.openSessionIndexJobs.values()]);
     this.metadata.flush();
     for (const c of this.clients) c.close();
-    for (const a of this.agents.list()) await this.agents.dispose(a.agentId).catch(() => {});
+    for (const a of this.sessions.list()) await this.sessions.dispose(a.sessionId).catch(() => {});
     this.terminals.closeAll();
     this.wss.close();
     await new Promise<void>(r => this.server.close(() => r()));
@@ -378,7 +378,7 @@ export class RemotePiServer {
           .find(x => x.startsWith('access-token.'))
           ?.slice(13);
     const pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname,
-      voiceMatch = pathname.match(/^\/api\/v1\/agents\/([^/]+)\/transcribe\/ws$/),
+      voiceMatch = pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/transcribe\/ws$/),
       isTranscription = pathname === '/api/v1/transcribe/ws',
       isSocket =
         pathname === '/api/v1/ws' ||
@@ -419,7 +419,7 @@ export class RemotePiServer {
     this.loginLimiter.clear(key);
     if (voiceMatch || isTranscription) {
       try {
-        if (voiceMatch) this.agents.get(decodeURIComponent(voiceMatch[1]));
+        if (voiceMatch) this.sessions.get(decodeURIComponent(voiceMatch[1]));
         this.sottoStt.streamUrl();
       } catch {
         socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
@@ -445,12 +445,12 @@ export class RemotePiServer {
       workspaces = this.metadata.listWorkspaces();
     }
     this.workspaces.replace(workspaces);
-    let agents = this.metadata.listAgents();
-    if (!agents.length) {
-      for (const agent of this.agents.list()) this.metadata.saveAgent(agent);
-      agents = this.metadata.listAgents();
+    let sessions = this.metadata.listOpenSessions();
+    if (!sessions.length) {
+      for (const session of this.sessions.list()) this.metadata.saveSession(session);
+      sessions = this.metadata.listOpenSessions();
     }
-    await this.agents.restore(agents);
+    await this.sessions.restore(sessions);
   }
   private async ensureSessionIndex(workspace: Workspace, cwd: string, force = false) {
     const key = `${workspace.id}:${cwd}`,
@@ -460,26 +460,26 @@ export class RemotePiServer {
     if (existing) return existing;
     const job = (async () => {
       const sessions = await SessionManager.list(cwd);
-      this.metadata.syncSessions(workspace.id, cwd, sessions);
+      this.metadata.syncSessionFiles(workspace.id, cwd, sessions);
       this.sessionIndexTimes.set(key, Date.now());
     })().finally(() => this.sessionIndexJobs.delete(key));
     this.sessionIndexJobs.set(key, job);
     return job;
   }
-  private async indexAgentSession(agentId: string) {
-    const existing = this.agentIndexJobs.get(agentId);
+  private async indexOpenSession(sessionId: string) {
+    const existing = this.openSessionIndexJobs.get(sessionId);
     if (existing) return existing;
     const job = (async () => {
       try {
-        const record = this.agents.get(agentId).record,
-          summary = await this.agents.sessionInfo(agentId);
-        this.metadata.upsertSessionFromAgent(record, summary);
-        this.metadata.scheduleAgent(record);
+        const record = this.sessions.get(sessionId).record,
+          summary = await this.sessions.sessionInfo(sessionId);
+        this.metadata.upsertSessionFile(record, summary);
+        this.metadata.scheduleSession(record);
       } catch {
         /* Session files may not exist until the first assistant response is persisted. */
       }
-    })().finally(() => this.agentIndexJobs.delete(agentId));
-    this.agentIndexJobs.set(agentId, job);
+    })().finally(() => this.openSessionIndexJobs.delete(sessionId));
+    this.openSessionIndexJobs.set(sessionId, job);
     return job;
   }
   /** Without a pairing code the only boundary left is the browser's: loopback Host and, if sent, a loopback Origin. */
@@ -565,7 +565,7 @@ export class RemotePiServer {
           return json(res, 400, {error: {code: 'INVALID_REQUEST', message: 'text is required', requestId}});
         if (text.length > 20000)
           return json(res, 413, {error: {code: 'REQUEST_TOO_LARGE', message: 'text is too long', requestId}});
-        if (b.agentId !== undefined || b.target !== undefined)
+        if (b.sessionId !== undefined || b.target !== undefined)
           return json(res, 400, {
             error: {code: 'INVALID_REQUEST', message: 'draft targets are not supported', requestId}
           });
@@ -589,7 +589,7 @@ export class RemotePiServer {
             piVersion: PI_VERSION,
             nodeVersion: process.version,
             uptimeSeconds: Math.floor(process.uptime()),
-            agentCount: this.agents.list().length,
+            sessionCount: this.sessions.list().length,
             terminalCount: this.terminals.list().length,
             webSocketConnections: this.clients.size,
             voiceEnabled: !!this.voice,
@@ -639,10 +639,10 @@ export class RemotePiServer {
         if (req.method === 'PUT')
           return json(res, 200, {data: {settings: this.calls.updateSettings(await readJsonBody(req))}});
       }
-      // Pi's model list, as for a new Agent, for choosing the model that makes the calls.
+      // Pi's model list, as for a new session, for choosing the model that makes the calls.
       if (req.method === 'GET' && u.pathname === '/api/v1/agent-calls/models')
         return json(res, 200, {
-          data: await this.agents.capabilityPreviewAt(path.join(this.dataDir, CALLS_DIR))
+          data: await this.sessions.capabilityPreviewAt(path.join(this.dataDir, CALLS_DIR))
         });
       if (req.method === 'GET' && u.pathname === '/api/v1/agent-calls/history')
         return json(res, 200, {data: this.calls.history(Number(u.searchParams.get('limit') ?? 20))});
@@ -703,7 +703,7 @@ export class RemotePiServer {
             metadata: this.metadata,
             promptTemplates: this.promptTemplates,
             followUp: this.followUp,
-            agents: this.agents,
+            sessions: this.sessions,
             body: () => readJsonBody(req)
           },
           req,
@@ -716,7 +716,7 @@ export class RemotePiServer {
       if (
         await handleSystemPromptRoutes(
           {
-            agents: this.agents,
+            sessions: this.sessions,
             templates: this.templates,
             body: () => readJsonBody(req)
           },
@@ -732,6 +732,7 @@ export class RemotePiServer {
           {
             schedules: this.schedules,
             watchHub: this.watchHub,
+            sessions: this.sessions,
             body: () => readJsonBody(req)
           },
           req,
@@ -741,24 +742,24 @@ export class RemotePiServer {
         )
       )
         return;
-      const agentContext = {
-        agents: this.agents,
+      const sessionContext = {
+        sessions: this.sessions,
         templates: this.templates,
         metadata: this.metadata,
         workspaces: this.workspaces,
-        onAgentRemoved: (agentId: string) => this.agentRemoved(agentId),
-        onCrossAgentDisabled: (agentId: string) => void this.watchHub.unwatch(agentId),
+        onSessionRemoved: (sessionId: string) => this.sessionRemoved(sessionId),
+        onCrossAgentDisabled: (sessionId: string) => void this.watchHub.unwatch(sessionId),
         voice: this.voice,
         sottoStt: this.sottoStt,
         sessionNamer: this.sessionNamer,
         ensureSessionIndex: (workspace: Workspace, cwd: string, force?: boolean) =>
           this.ensureSessionIndex(workspace, cwd, force),
-        indexAgentSession: (agentId: string) => this.indexAgentSession(agentId),
+        indexOpenSession: (sessionId: string) => this.indexOpenSession(sessionId),
         recordPrompt: (text: string) => this.recordPrompt(text),
         body: () => readJsonBody(req),
         binaryBody: () => readBinaryBody(req)
       };
-      if (await handleAgentRoutes(agentContext, req, res, u, parts)) return;
+      if (await handleSessionRoutes(sessionContext, req, res, u, parts)) return;
       return json(res, 404, {error: {code: 'NOT_FOUND', message: 'Not found', requestId}});
     } catch (e) {
       const x = e as any;

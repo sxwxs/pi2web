@@ -2,14 +2,14 @@ import type http from 'node:http';
 import type {MetadataStore} from '../metadata-store.js';
 import type {PromptTemplateStore} from '../prompt-templates.js';
 import type {FollowUpAdvisor} from '../follow-up-advisor.js';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import {json} from './utils.js';
 
 export type PromptLibraryRouteContext = {
   metadata: MetadataStore;
   promptTemplates: PromptTemplateStore;
   followUp: FollowUpAdvisor;
-  agents: AgentManager;
+  sessions: Sessions;
   body(): Promise<any>;
 };
 
@@ -18,7 +18,7 @@ export type PromptLibraryRouteContext = {
  * - `/api/v1/prompt-history`: inputs sent from any browser of this backend, newest first.
  * - `/api/v1/prompt-templates[/:name]`: Pi's global prompt templates (`~/.pi/agent/prompts/*.md`).
  * - `/api/v1/follow-up-advisor`: settings of the reply suggestions made after a run settles, and
- *   `DELETE /api/v1/agents/:id/follow-up-advice` to dismiss one.
+ *   `DELETE /api/v1/sessions/:id/follow-up-advice` to dismiss one.
  * Returns false when the request is not a prompt library route.
  */
 export async function handlePromptLibraryRoutes(
@@ -49,13 +49,13 @@ export async function handlePromptLibraryRoutes(
   }
   if (
     req.method === 'DELETE' &&
-    parts[2] === 'agents' &&
+    parts[2] === 'sessions' &&
     parts[4] === 'follow-up-advice' &&
     parts.length === 5
   ) {
-    const agentId = decodeURIComponent(parts[3]);
-    ctx.agents.get(agentId);
-    ctx.followUp.clear(agentId);
+    const sessionId = decodeURIComponent(parts[3]);
+    ctx.sessions.get(sessionId);
+    ctx.followUp.clear(sessionId);
     return send(200, {data: {dismissed: true}});
   }
   if (parts[2] !== 'prompt-templates') return false;

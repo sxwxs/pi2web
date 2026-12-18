@@ -14,7 +14,7 @@ import {
   getCurrentTools
 } from '@earendil-works/pi-ai';
 import {ModelRuntime, SettingsManager} from '@earendil-works/pi-coding-agent';
-import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import {Sessions, MockBackend, type AgentEvent} from '../src/sessions.js';
 import {MetadataStore} from '../src/metadata-store.js';
 import {RemotePiServer} from '../src/server.js';
 import {UnseenResults} from '../src/unseen-results.js';
@@ -162,22 +162,22 @@ async function serviceHarness(options: {enabled?: boolean; factory?: Conversatio
   await mkdir(path.join(dir, 'w'));
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('w', path.join(dir, 'w'));
-  const agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+  const sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
   const metadata = new MetadataStore(path.join(dir, 'data'));
   metadata.init();
   cleanups.push(() => metadata.close());
   const unseen = new UnseenResults();
   unseen.init(metadata.connection, []);
   const fake = fakeConversations();
-  const sendToAgent = vi.fn(async () => 'queued');
+  const sendToSession = vi.fn(async () => 'queued');
   const readSession = vi.fn(async () => ({items: []}));
   const calls = new AgentCallService({
-    agents,
+    sessions,
     unseen,
     metadata,
     callsDir: path.join(dir, 'calls'),
     readSession,
-    sendToAgent,
+    sendToSession,
     createConversation: options.factory ?? fake.factory,
     ringDelayMs: 0
   });
@@ -186,20 +186,32 @@ async function serviceHarness(options: {enabled?: boolean; factory?: Conversatio
   if (options.enabled !== false) calls.updateSettings({enabled: true});
   const changes: CallChange[] = [];
   calls.subscribe(change => changes.push(change));
-  const agent = await agents.create(workspace.id);
-  await agents.setSessionName(agent.agentId, '登录页');
-  await agents.command(agent.agentId, 'prompt', '修复 Safari 空白');
+  const session = await sessions.create(workspace.id);
+  await sessions.setSessionName(session.sessionId, '登录页');
+  await sessions.command(session.sessionId, 'prompt', '修复 Safari 空白');
   const finish = (text = '已修复。') => {
-    unseen.handleAgentEvent(agent.agentId, {type: 'agent_start'});
-    unseen.handleAgentEvent(agent.agentId, {
+    unseen.handleAgentEvent(session.sessionId, {type: 'agent_start'});
+    unseen.handleAgentEvent(session.sessionId, {
       type: 'message_end',
       message: {role: 'assistant', content: [{type: 'text', text}]}
     });
-    unseen.handleAgentEvent(agent.agentId, {type: 'agent_settled'});
+    unseen.handleAgentEvent(session.sessionId, {type: 'agent_settled'});
   };
   const events = (owner = 'phone') =>
     changes.filter(change => change.type === 'event' && change.owner === owner).map((c: any) => c.event);
-  return {calls, unseen, agents, agent, metadata, fake, sendToAgent, readSession, changes, finish, events};
+  return {
+    calls,
+    unseen,
+    sessions,
+    session,
+    metadata,
+    fake,
+    sendToSession,
+    readSession,
+    changes,
+    finish,
+    events
+  };
 }
 
 describe('AgentCallService', () => {
@@ -208,13 +220,13 @@ describe('AgentCallService', () => {
     h.finish();
     await waitFor(() => h.calls.views().length === 1);
     expect(h.calls.views('phone')[0]).toMatchObject({
-      agentId: h.agent.agentId,
+      sessionId: h.session.sessionId,
       state: 'queued',
       sessionName: '登录页',
       result: {outcome: 'completed', preview: '已修复。'},
       mine: false
     });
-    h.unseen.markSeen(h.agent.agentId);
+    h.unseen.markSeen(h.session.sessionId);
     expect(h.calls.views()).toEqual([]);
     expect(h.fake.created).toHaveLength(0);
   });
@@ -226,7 +238,7 @@ describe('AgentCallService', () => {
     expect(h.calls.views()).toEqual([]);
     h.calls.updateSettings({enabled: true});
     h.finish();
-    h.unseen.markSeen(h.agent.agentId);
+    h.unseen.markSeen(h.session.sessionId);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(h.calls.views()).toEqual([]);
   });
@@ -254,16 +266,16 @@ describe('AgentCallService', () => {
     expect(conversation.sent.at(-1)).toBe('让它再补一个单元测试');
     // The Agent passes the confirmed message on, then hangs up after its goodbye.
     expect(await conversation.options.tools.sendToSession('请补一个单元测试')).toBe('queued');
-    expect(h.sendToAgent).toHaveBeenCalledWith(h.agent.agentId, '请补一个单元测试');
+    expect(h.sendToSession).toHaveBeenCalledWith(h.session.sessionId, '请补一个单元测试');
     await conversation.options.tools.readSession({limit: 5});
-    expect(h.readSession).toHaveBeenCalledWith({limit: 5, agentId: h.agent.agentId});
+    expect(h.readSession).toHaveBeenCalledWith({limit: 5, sessionId: h.session.sessionId});
     conversation.options.tools.endCall('done', '已汇报，补测试的要求已转达');
     expect(h.calls.views()).toHaveLength(1);
     conversation.emit({type: 'turn_end'});
     await waitFor(() => conversation.disposed);
 
     expect(h.calls.views()).toEqual([]);
-    expect(h.unseen.get(h.agent.agentId)).toBeUndefined();
+    expect(h.unseen.get(h.session.sessionId)).toBeUndefined();
     expect(h.events().map(event => event.type)).toEqual([
       'connected',
       'assistant_delta',
@@ -275,7 +287,7 @@ describe('AgentCallService', () => {
     expect(h.events().at(-1)).toMatchObject({outcome: 'done', summary: '已汇报，补测试的要求已转达'});
     expect(h.calls.history()).toEqual([
       expect.objectContaining({
-        agentId: h.agent.agentId,
+        sessionId: h.session.sessionId,
         outcome: 'done',
         model: 'faux/call',
         sessionFile: '/calls/call.jsonl',
@@ -292,16 +304,16 @@ describe('AgentCallService', () => {
     h.fake.created[0].options.tools.endCall('later', '稍后再看');
     h.fake.created[0].emit({type: 'turn_end'});
     await waitFor(() => !h.calls.views().length);
-    expect(h.unseen.get(h.agent.agentId)).toBeDefined();
+    expect(h.unseen.get(h.session.sessionId)).toBeDefined();
 
-    const {callId, model} = await h.calls.request(h.agent.agentId, 'phone');
+    const {callId, model} = await h.calls.request(h.session.sessionId, 'phone');
     expect(model).toBe('faux/call');
     await h.calls.hangup(callId, 'phone');
     expect(h.fake.created[1].disposed).toBe(true);
-    await h.calls.request(h.agent.agentId, 'phone');
+    await h.calls.request(h.session.sessionId, 'phone');
     h.calls.ownerGone('phone');
     await waitFor(() => h.fake.created[2].disposed);
-    expect(h.unseen.get(h.agent.agentId)).toBeDefined();
+    expect(h.unseen.get(h.session.sessionId)).toBeDefined();
     expect(h.calls.history().map(call => call.outcome)).toEqual(['hangup', 'hangup', 'later']);
   });
 
@@ -318,7 +330,7 @@ describe('AgentCallService', () => {
     h.fake.created[0].options.tools.endCall('done', '已汇报');
     h.fake.created[0].emit({type: 'turn_end'});
     await waitFor(() => h.fake.created[0].disposed);
-    expect(h.unseen.get(h.agent.agentId)?.preview).toBe('补充的测试也加好了');
+    expect(h.unseen.get(h.session.sessionId)?.preview).toBe('补充的测试也加好了');
     await waitFor(() => h.calls.views().length === 1);
     expect(h.calls.views()[0]).toMatchObject({state: 'queued', result: {preview: '补充的测试也加好了'}});
   });
@@ -333,7 +345,7 @@ describe('AgentCallService', () => {
       }
     });
     await h.calls.hangup('', 'phone'); // Nothing to hang up: no error.
-    const requested = h.calls.request(h.agent.agentId, 'phone');
+    const requested = h.calls.request(h.session.sessionId, 'phone');
     await waitFor(() => connect);
     await h.calls.hangup('', 'phone');
     expect(h.calls.views()).toEqual([]);
@@ -342,7 +354,7 @@ describe('AgentCallService', () => {
     expect(fake.created[0].disposed).toBe(true);
     // The line is free again.
     connect = undefined as any;
-    const again = h.calls.request(h.agent.agentId, 'phone');
+    const again = h.calls.request(h.session.sessionId, 'phone');
     await waitFor(() => connect);
     connect();
     await again;
@@ -370,7 +382,7 @@ describe('AgentCallService', () => {
     expect(h.calls.views()[0]).toMatchObject({id, state: 'queued', mine: false});
     // A call asked for by hand is dropped instead.
     h.calls.decline(id);
-    await expect(h.calls.request(h.agent.agentId, 'phone')).rejects.toThrow('No API key found for x');
+    await expect(h.calls.request(h.session.sessionId, 'phone')).rejects.toThrow('No API key found for x');
     expect(h.calls.views()).toEqual([]);
   });
 
@@ -391,9 +403,9 @@ describe('AgentCallService', () => {
     expect(h.events().at(-1)).toMatchObject({type: 'ended', outcome: 'failed', reason: 'model missing'});
     expect(h.calls.views()[0]).toMatchObject({id, state: 'queued'});
     await h.calls.answer(id, 'phone');
-    await expect(h.calls.request(h.agent.agentId, 'computer')).rejects.toMatchObject({code: 'CALL_BUSY'});
+    await expect(h.calls.request(h.session.sessionId, 'computer')).rejects.toMatchObject({code: 'CALL_BUSY'});
     // A new run withdraws only queued calls; the connected one goes on.
-    h.unseen.handleAgentEvent(h.agent.agentId, {type: 'agent_start'});
+    h.unseen.handleAgentEvent(h.session.sessionId, {type: 'agent_start'});
     expect(h.calls.views()[0].state).toBe('active');
   });
 
@@ -533,20 +545,23 @@ class ControlledBackend extends MockBackend {
   }
 }
 
-describe('archiving an Agent', () => {
-  it('ends its call and forgets its unseen result, also when another agent archives it', async () => {
+describe('archiving a session', () => {
+  it('ends its call and forgets its unseen result, also when another session archives it', async () => {
     const dir = tempDir('pi2web-calls-archive-');
     await mkdir(path.join(dir, 'w'));
     const workspaces = new WorkspaceStore(),
       workspace = workspaces.add('w', path.join(dir, 'w'));
     let backend!: ControlledBackend;
-    const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+    const sessions = new Sessions(
+      workspaces,
+      (cwd, options) => (backend = new ControlledBackend(cwd, options))
+    );
     const fake = fakeConversations();
     const server = new RemotePiServer({
       port: 0,
       dataDir: path.join(dir, 'data'),
       workspaces,
-      agents,
+      sessions,
       callConversationFactory: fake.factory,
       callRingDelayMs: 0
     });
@@ -554,7 +569,7 @@ describe('archiving an Agent', () => {
     await server.start();
     cleanups.push(() => server.stop());
     server.calls.updateSettings({enabled: true});
-    const agent = await agents.create(workspace.id);
+    const session = await sessions.create(workspace.id);
     backend.publish({type: 'agent_start'});
     backend.publish({
       type: 'message_end',
@@ -563,13 +578,13 @@ describe('archiving an Agent', () => {
     backend.publish({type: 'agent_settled'});
     await waitFor(() => server.calls.views().length === 1);
     await server.calls.answer(server.calls.views()[0].id, 'phone');
-    await server.crossAgentService.controlAgent('lead-agent-1', {
-      agentId: agent.agentId,
+    await server.crossAgentService.controlSession('lead-session-1', {
+      sessionId: session.sessionId,
       action: 'archive'
     });
     await waitFor(() => fake.created[0].disposed);
     expect(server.unseen.all()).toEqual([]);
-    expect(server.calls.history()[0]).toMatchObject({outcome: 'hangup', summary: 'Agent 已被归档'});
+    expect(server.calls.history()[0]).toMatchObject({outcome: 'hangup', summary: 'Session 已被归档'});
   });
 });
 
@@ -580,13 +595,16 @@ describe('calls over the WebSocket', () => {
     const workspaces = new WorkspaceStore(),
       workspace = workspaces.add('w', path.join(dir, 'w'));
     let backend!: ControlledBackend;
-    const agents = new AgentManager(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
+    const sessions = new Sessions(
+      workspaces,
+      (cwd, options) => (backend = new ControlledBackend(cwd, options))
+    );
     const fake = fakeConversations();
     const server = new RemotePiServer({
       port: 0,
       dataDir: path.join(dir, 'data'),
       workspaces,
-      agents,
+      sessions,
       callConversationFactory: fake.factory,
       callRingDelayMs: 0
     });
@@ -594,7 +612,7 @@ describe('calls over the WebSocket', () => {
       address = await server.start();
     cleanups.push(() => server.stop());
     server.calls.updateSettings({enabled: true});
-    const agent = await agents.create(workspace.id);
+    const session = await sessions.create(workspace.id);
     const connect = async () => {
       const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/ws`, [`access-token.${token}`]);
       const frames: any[] = [];
@@ -616,7 +634,7 @@ describe('calls over the WebSocket', () => {
     backend.publish({type: 'agent_settled'});
     await waitFor(() => computer.frames.some(f => f.type === 'call_queue' && f.calls.length));
     const queued = computer.frames.findLast(f => f.type === 'call_queue').calls[0];
-    expect(queued).toMatchObject({agentId: agent.agentId, state: 'queued', mine: false});
+    expect(queued).toMatchObject({sessionId: session.sessionId, state: 'queued', mine: false});
 
     phone.socket.send(JSON.stringify({type: 'call_answer', callId: queued.id, requestId: 'r1'}));
     await waitFor(() => phone.frames.some(f => f.requestId === 'r1'));

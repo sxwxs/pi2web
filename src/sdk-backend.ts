@@ -8,10 +8,17 @@ import {
   type ExtensionUIContext
 } from '@earendil-works/pi-coding-agent';
 import {EventEmitter} from 'node:events';
+import {existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import type {AgentBackend, AgentEvent, AgentQueue, AgentState, QueuedInputDisposition} from './agents.js';
+import type {
+  SessionBackend,
+  AgentEvent,
+  SessionQueue,
+  SessionState,
+  QueuedInputDisposition
+} from './sessions.js';
 import type {AgentTemplateSnapshot} from './agent-templates.js';
-import type {TimelineSource} from './agent-feed.js';
+import type {TimelineSource} from './session-feed.js';
 import type {TimelineEntry} from './timeline.js';
 import {PERFORMANCE_ENTRY, SessionPerformanceTracker} from './session-performance.js';
 import {SafePause} from './safe-pause.js';
@@ -23,7 +30,11 @@ import {
 } from './cross-agent/pi-extension.js';
 
 export type BackendOptions = {
-  /** System prompt template copied onto the Agent at creation time. */
+  /** An existing session to open; without it (or before its file is written) a new one is created. */
+  sessionFile?: string;
+  /** The id of the session: a session whose file was never written is created again under it. */
+  sessionId?: string;
+  /** System prompt template copied onto the session at creation time. */
   template?: AgentTemplateSnapshot;
   /** Ignore SYSTEM.md / APPEND_SYSTEM.md and templates: Pi's built-in prompt, used for previews only. */
   piDefaultPrompt?: boolean;
@@ -40,7 +51,7 @@ const normalizeDisposition = (value: unknown): QueuedInputDisposition =>
   value === 'handled' ? 'handled' : 'queued';
 
 /** Real in-process Pi SDK backend with session/model/extension controls exposed to remote clients. */
-export class SdkBackend implements AgentBackend {
+export class SdkBackend implements SessionBackend {
   private disposed = false;
   private events = new EventEmitter();
   private readonly safePause: SafePause;
@@ -50,7 +61,6 @@ export class SdkBackend implements AgentBackend {
   >();
   private constructor(
     private readonly session: AgentSession,
-    private readonly agentId: string,
     private readonly cwd: string,
     private readonly crossAgent?: CrossAgentSwitch
   ) {
@@ -67,22 +77,23 @@ export class SdkBackend implements AgentBackend {
   cancelPause() {
     return this.safePause.cancel();
   }
-  static async create(
-    agentId: string,
-    cwd: string,
-    sessionFile?: string,
-    options: BackendOptions = {}
-  ): Promise<SdkBackend> {
-    const sessionManager = sessionFile ? SessionManager.open(sessionFile) : SessionManager.create(cwd);
-    const {template, piDefaultPrompt, crossAgentBridge} = options;
+  static async create(cwd: string, options: BackendOptions = {}): Promise<SdkBackend> {
+    const {sessionFile, sessionId, template, piDefaultPrompt, crossAgentBridge} = options;
+    // Pi writes a session file with its first message. Before that, opening the path would start a
+    // session with a new id, so an empty session is created again under the id it already has.
+    const sessionManager =
+      sessionFile && existsSync(sessionFile)
+        ? SessionManager.open(sessionFile)
+        : SessionManager.create(cwd, undefined, sessionId ? {id: sessionId} : undefined);
+    const callerId = sessionManager.getSessionId();
     // Inline instead of auto-discovered, so Pi outside pi2web never has these tools. They are registered
-    // inactive and reach the model only while the Agent's switch is on.
+    // inactive and reach the model only while the session's switch is on.
     const crossAgent = crossAgentBridge ? {enabled: options.crossAgent === true} : undefined;
     const extensionFactories = crossAgent
       ? [
           {
             name: 'pi2web-cross-agent',
-            factory: createCrossAgentExtension(agentId, crossAgentBridge!, () => crossAgent.enabled)
+            factory: createCrossAgentExtension(callerId, crossAgentBridge!, () => crossAgent.enabled)
           }
         ]
       : [];
@@ -124,19 +135,14 @@ export class SdkBackend implements AgentBackend {
       session.dispose();
       throw Object.assign(new Error(modelFallbackMessage), {code: 'PI_MODEL_UNAVAILABLE'});
     }
-    return SdkBackend.fromSession(session, agentId, cwd, crossAgent);
+    return SdkBackend.fromSession(session, cwd, crossAgent);
   }
   /**
    * Wrap an existing Pi session; tests use it to drive a real session with a scripted model.
    * `crossAgent` is the switch the session's cross-agent extension reads, when it has one.
    */
-  static async fromSession(
-    session: AgentSession,
-    agentId: string,
-    cwd: string,
-    crossAgent?: CrossAgentSwitch
-  ) {
-    const backend = new SdkBackend(session, agentId, cwd, crossAgent);
+  static async fromSession(session: AgentSession, cwd: string, crossAgent?: CrossAgentSwitch) {
+    const backend = new SdkBackend(session, cwd, crossAgent);
     await session.bindExtensions({uiContext: backend.extensionUi()});
     backend.applyCrossAgent();
     return backend;
@@ -152,7 +158,7 @@ export class SdkBackend implements AgentBackend {
   }
   /**
    * Make the active tools match the switch. Pi restores the tools a transcript declared when it opens a
-   * session or moves in its tree, which may predate a change made while the Agent was unloaded.
+   * session or moves in its tree, which may predate a change made while the session was unloaded.
    */
   private applyCrossAgent() {
     if (!this.crossAgent) return;
@@ -179,18 +185,18 @@ export class SdkBackend implements AgentBackend {
   async followUp(message: string): Promise<QueuedInputDisposition> {
     return normalizeDisposition(await this.session.followUp(message));
   }
-  async getQueue(): Promise<AgentQueue> {
+  async getQueue(): Promise<SessionQueue> {
     return {
       steering: [...this.session.getSteeringMessages()],
       followUp: [...this.session.getFollowUpMessages()]
     };
   }
   /** Drop queued steering and follow-up messages and hand them back so a client can restore them to its composer. */
-  async clearQueue(): Promise<AgentQueue> {
+  async clearQueue(): Promise<SessionQueue> {
     const cleared = this.session.clearQueue();
     return {steering: [...cleared.steering], followUp: [...cleared.followUp]};
   }
-  async moveQueue(from: keyof AgentQueue, index: number, expected: string): Promise<AgentQueue> {
+  async moveQueue(from: keyof SessionQueue, index: number, expected: string): Promise<SessionQueue> {
     const before = {
       steering: [...this.session.getSteeringMessages()],
       followUp: [...this.session.getFollowUpMessages()]
@@ -218,9 +224,8 @@ export class SdkBackend implements AgentBackend {
   abort() {
     return this.session.abort();
   }
-  async getState(): Promise<AgentState> {
+  async getState(): Promise<SessionState> {
     return {
-      agentId: this.agentId,
       sessionId: this.session.sessionId,
       sessionFile: this.session.sessionFile,
       sessionName: this.session.sessionName,
@@ -277,7 +282,7 @@ export class SdkBackend implements AgentBackend {
     }));
     return [...prompts, ...skills].sort((a, b) => a.name.localeCompare(b.name));
   }
-  /** Run a command inside the Agent session so its output is recorded in the transcript (`!!` keeps it out of the model context). */
+  /** Run a command inside the session so its output is recorded in the transcript (`!!` keeps it out of the model context). */
   async runBash(command: string, excludeFromContext = false) {
     const id = randomUUID();
     this.events.emit('event', {type: 'bash_execution_start', id, command});
@@ -476,9 +481,5 @@ export class SdkBackend implements AgentBackend {
     } as unknown as ExtensionUIContext;
   }
 }
-export const createSdkBackend = (
-  agentId: string,
-  cwd: string,
-  sessionFile?: string,
-  options: BackendOptions = {}
-) => SdkBackend.create(agentId, cwd, sessionFile, options);
+export const createSdkBackend = (cwd: string, options: BackendOptions = {}) =>
+  SdkBackend.create(cwd, options);

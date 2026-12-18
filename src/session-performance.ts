@@ -1,4 +1,4 @@
-import type {AgentEvent} from './agents.js';
+import type {AgentEvent} from './sessions.js';
 import type {TimelineEntry} from './timeline.js';
 
 export const PERFORMANCE_ENTRY = 'pi2web.performance.v1';

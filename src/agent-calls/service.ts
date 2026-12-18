@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import type {MetadataStore} from '../metadata-store.js';
 import type {UnseenResult, UnseenResults} from '../unseen-results.js';
 import type {ReadSessionInput} from '../cross-agent/service.js';
@@ -19,7 +19,7 @@ import {
  *
  * A call is queued when a result becomes unseen (and calls are enabled), after a short grace period
  * so a result the user is already looking at never rings. It stays queued until answered or declined,
- * and is withdrawn when the result is seen some other way or the Agent starts a new run. Nothing is
+ * and is withdrawn when the result is seen some other way or the session starts a new run. Nothing is
  * said before the user answers: answering starts a separate Pi session (the model chosen in the
  * settings) with a briefing of the reported session; the reported session itself is never touched,
  * except for a message the user confirmed on the phone, which is sent like a typed prompt.
@@ -28,7 +28,7 @@ import {
  * in text only; the browser turns speech into text and text into speech through the local Sotto.
  */
 export type AgentCallSettings = {
-  /** Queue a call when an Agent finishes. Calls can always be started by hand. */
+  /** Queue a call when a session finishes. Calls can always be started by hand. */
   enabled: boolean;
   /** A model from Pi's model list; null uses Pi's default model. */
   model: {provider: string; modelId: string} | null;
@@ -54,7 +54,7 @@ export type CallEvent =
   | {type: 'ended'; outcome: CallEndOutcome; summary?: string; reason?: string};
 export type CallView = {
   id: string;
-  agentId: string;
+  sessionId: string;
   state: CallState;
   queuedAt: number;
   startedAt?: number;
@@ -67,7 +67,7 @@ export type CallView = {
 };
 export type CallRecord = {
   id: string;
-  agentId: string;
+  sessionId: string;
   sessionName?: string;
   sessionFile?: string;
   model?: string;
@@ -81,7 +81,7 @@ export type CallChange = {type: 'queue'} | {type: 'event'; callId: string; owner
 
 type Call = {
   id: string;
-  agentId: string;
+  sessionId: string;
   queuedAt: number;
   state: CallState;
   manual: boolean;
@@ -98,13 +98,13 @@ type Call = {
 };
 
 export type AgentCallDeps = {
-  agents: AgentManager;
+  sessions: Sessions;
   unseen: UnseenResults;
   metadata: MetadataStore;
   callsDir: string;
   readSession: (input: ReadSessionInput) => Promise<unknown>;
-  /** Send a confirmed message to the reported Agent like a typed prompt (follow-up while it runs). */
-  sendToAgent: (agentId: string, message: string) => Promise<string>;
+  /** Send a confirmed message to the reported session like a typed prompt (follow-up while it runs). */
+  sendToSession: (sessionId: string, message: string) => Promise<string>;
   createConversation?: ConversationFactory;
   ringDelayMs?: number;
   log?: (message: string) => void;
@@ -157,6 +157,7 @@ export class AgentCallService {
         this.deps.log?.(`Ignoring invalid stored call settings: ${(error as Error).message}`);
       }
     this.db = this.deps.metadata.connection;
+    // agent_id: the session id; the column keeps the name it had before pi2web merged agents into sessions.
     this.db.exec(`CREATE TABLE IF NOT EXISTS agent_calls (
       id TEXT PRIMARY KEY,
       agent_id TEXT NOT NULL,
@@ -170,8 +171,8 @@ export class AgentCallService {
       sent TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX IF NOT EXISTS agent_calls_recent ON agent_calls(started_at DESC);`);
-    this.unsubscribeUnseen = this.deps.unseen.subscribe((agentId, result) =>
-      result ? this.ring(agentId) : this.withdraw(agentId)
+    this.unsubscribeUnseen = this.deps.unseen.subscribe((sessionId, result) =>
+      result ? this.ring(sessionId) : this.withdraw(sessionId)
     );
   }
   getSettings(): AgentCallSettings {
@@ -200,15 +201,15 @@ export class AgentCallService {
     return this.calls.flatMap(call => {
       let record;
       try {
-        record = this.deps.agents.get(call.agentId).record;
+        record = this.deps.sessions.get(call.sessionId).record;
       } catch {
         return [];
       }
-      const result = this.deps.unseen.get(call.agentId);
+      const result = this.deps.unseen.get(call.sessionId);
       return [
         {
           id: call.id,
-          agentId: call.agentId,
+          sessionId: call.sessionId,
           state: call.state,
           queuedAt: call.queuedAt,
           ...(call.startedAt ? {startedAt: call.startedAt} : {}),
@@ -227,7 +228,7 @@ export class AgentCallService {
       .all(Math.min(200, Math.max(1, Math.trunc(limit) || 20))) ?? []) as any[];
     return rows.map(row => ({
       id: row.id,
-      agentId: row.agent_id,
+      sessionId: row.agent_id,
       ...(row.session_name ? {sessionName: row.session_name} : {}),
       ...(row.session_file ? {sessionFile: row.session_file} : {}),
       ...(row.model ? {model: row.model} : {}),
@@ -240,30 +241,31 @@ export class AgentCallService {
   }
 
   /** A result became unseen: ring after the grace period unless it was seen meanwhile. */
-  private ring(agentId: string) {
-    if (!this.settings.enabled || this.closed || this.calls.some(call => call.agentId === agentId)) return;
-    clearTimeout(this.timers.get(agentId));
+  private ring(sessionId: string) {
+    if (!this.settings.enabled || this.closed || this.calls.some(call => call.sessionId === sessionId))
+      return;
+    clearTimeout(this.timers.get(sessionId));
     this.timers.set(
-      agentId,
+      sessionId,
       setTimeout(() => {
-        this.timers.delete(agentId);
-        if (!this.settings.enabled || !this.deps.unseen.get(agentId)) return;
-        if (this.calls.some(call => call.agentId === agentId)) return;
-        this.calls.push(this.newCall(agentId, false));
+        this.timers.delete(sessionId);
+        if (!this.settings.enabled || !this.deps.unseen.get(sessionId)) return;
+        if (this.calls.some(call => call.sessionId === sessionId)) return;
+        this.calls.push(this.newCall(sessionId, false));
         this.changed();
       }, this.deps.ringDelayMs ?? RING_DELAY_MS)
     );
   }
   /** The result was seen, or a new run started: a call nobody answered has nothing left to report. */
-  private withdraw(agentId: string) {
-    clearTimeout(this.timers.get(agentId));
-    this.timers.delete(agentId);
+  private withdraw(sessionId: string) {
+    clearTimeout(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
     const before = this.calls.length;
-    this.calls = this.calls.filter(call => call.agentId !== agentId || call.state !== 'queued');
+    this.calls = this.calls.filter(call => call.sessionId !== sessionId || call.state !== 'queued');
     if (this.calls.length !== before) this.changed();
   }
-  private newCall(agentId: string, manual: boolean): Call {
-    return {id: `call-${randomUUID()}`, agentId, queuedAt: Date.now(), state: 'queued', manual, sent: []};
+  private newCall(sessionId: string, manual: boolean): Call {
+    return {id: `call-${randomUUID()}`, sessionId, queuedAt: Date.now(), state: 'queued', manual, sent: []};
   }
   private changed() {
     this.emitter.emit('change', {type: 'queue'} satisfies CallChange);
@@ -289,14 +291,14 @@ export class AgentCallService {
   }
 
   /**
-   * Call me about this Agent now: answers its queued call, or starts one for any Agent. The reply is how
+   * Call me about this session now: answers its queued call, or starts one for any session. The reply is how
    * the client learns which call is its own (events that arrive before it may belong to an earlier one).
    */
-  async request(agentId: string, owner: string) {
-    this.deps.agents.get(agentId);
+  async request(sessionId: string, owner: string) {
+    this.deps.sessions.get(sessionId);
     const call =
-      this.calls.find(item => item.agentId === agentId && item.state === 'queued') ??
-      this.newCall(agentId, true);
+      this.calls.find(item => item.sessionId === sessionId && item.state === 'queued') ??
+      this.newCall(sessionId, true);
     if (!this.calls.includes(call)) {
       if (this.calls.some(item => item.state !== 'queued'))
         throw fail('Another call is in progress', 'CALL_BUSY');
@@ -316,12 +318,12 @@ export class AgentCallService {
     this.changed();
     let conversation: CallConversation | undefined;
     try {
-      const record = this.deps.agents.get(call.agentId).record,
-        result = this.deps.unseen.get(call.agentId);
+      const record = this.deps.sessions.get(call.sessionId).record,
+        result = this.deps.unseen.get(call.sessionId);
       call.sessionName = record.sessionName;
       call.reported = result?.settledAt;
       const briefing = buildCallBriefing({
-        entries: await this.deps.agents.branchEntries(call.agentId),
+        entries: await this.deps.sessions.branchEntries(call.sessionId),
         sessionName: record.sessionName,
         cwd: record.cwd,
         outcome: result?.outcome,
@@ -334,9 +336,9 @@ export class AgentCallService {
         model: this.settings.model,
         thinkingLevel: this.settings.thinkingLevel,
         tools: {
-          readSession: input => this.deps.readSession({...input, agentId: call.agentId}),
+          readSession: input => this.deps.readSession({...input, sessionId: call.sessionId}),
           sendToSession: async message => {
-            const disposition = await this.deps.sendToAgent(call.agentId, message);
+            const disposition = await this.deps.sendToSession(call.sessionId, message);
             call.sent.push(message);
             this.emit(call, {type: 'sent', message, disposition});
             return disposition;
@@ -421,14 +423,14 @@ export class AgentCallService {
       if (call.owner === owner && call.state !== 'queued')
         void this.finish(call, 'hangup', undefined, 'disconnected');
   }
-  handleAgentRemoved(agentId: string) {
-    clearTimeout(this.timers.get(agentId));
-    this.timers.delete(agentId);
-    for (const call of [...this.calls].filter(item => item.agentId === agentId))
+  handleSessionRemoved(sessionId: string) {
+    clearTimeout(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
+    for (const call of [...this.calls].filter(item => item.sessionId === sessionId))
       if (call.state === 'queued') {
         this.calls = this.calls.filter(item => item !== call);
         this.changed();
-      } else void this.finish(call, 'hangup', undefined, 'Agent 已被归档');
+      } else void this.finish(call, 'hangup', undefined, 'Session 已被归档');
   }
   private async finish(call: Call, outcome: CallEndOutcome, summary?: string, reason?: string) {
     if (!this.calls.includes(call)) return;
@@ -438,9 +440,9 @@ export class AgentCallService {
     call.conversation = undefined;
     // Only the result that was reported: one that finished during the call is new, and rings in turn.
     if (outcome === 'done' && call.reported !== undefined)
-      this.deps.unseen.markSeen(call.agentId, call.reported);
-    const newer = this.deps.unseen.get(call.agentId);
-    if (newer && newer.settledAt !== call.reported) this.ring(call.agentId);
+      this.deps.unseen.markSeen(call.sessionId, call.reported);
+    const newer = this.deps.unseen.get(call.sessionId);
+    if (newer && newer.settledAt !== call.reported) this.ring(call.sessionId);
     this.emit(call, {
       type: 'ended',
       outcome,
@@ -456,7 +458,7 @@ export class AgentCallService {
           )
           .run(
             call.id,
-            call.agentId,
+            call.sessionId,
             call.sessionName ?? null,
             conversation?.sessionFile ?? null,
             call.model ?? null,

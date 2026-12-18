@@ -213,7 +213,7 @@
         }
       });
     }
-    /** Messages of the Agent socket that belong to calls; returns whether it was one. */
+    /** Messages of the session socket that belong to calls; returns whether it was one. */
     function handleMessage(message) {
       if (message.type === 'command_result' && pending.has(message.requestId)) {
         const {resolve, reject, timer} = pending.get(message.requestId);
@@ -238,7 +238,7 @@
       const views = calls.map(call => ({
         ...call,
         backendId,
-        agentKey: host.agentKey(backendId, call.agentId)
+        sessionKey: host.keyOf(backendId, call.sessionId)
       }));
       queues.set(backendId, views);
       for (const call of views) {
@@ -250,7 +250,7 @@
         host.notify(
           'Agent 来电',
           `${callName(call)} 完成了${call.result?.outcome === 'error' ? '（出错）' : ''}，接听听汇报`,
-          `remote-pi-${call.agentKey}`
+          `remote-pi-${call.sessionKey}`
         );
       }
       render();
@@ -262,20 +262,20 @@
       render();
     }
     function callName(call) {
-      const agent = host.agent(call.agentKey);
-      return agent ? host.label(agent) : call.sessionName || call.cwd || 'Agent';
+      const session = host.session(call.sessionKey);
+      return session ? host.label(session) : call.sessionName || call.cwd || 'Session';
     }
     const incoming = () => [...queues.values()].flat().filter(call => call.state === 'queued');
     const busyElsewhere = () =>
       [...queues.values()].flat().some(call => call.state !== 'queued' && !call.mine);
 
     // ---- The call this page answered.
-    function newActive(backendId, callId, agentKey, name) {
+    function newActive(backendId, callId, sessionKey, name) {
       const Audio = window.AudioContext || window.webkitAudioContext;
       return {
         backendId,
         callId,
-        agentKey,
+        sessionKey,
         name,
         startedAt: Date.now(),
         lines: [],
@@ -297,7 +297,7 @@
     async function begin(call, start) {
       if (active) return host.toast('已有通话进行中');
       // A queued call's id is known; a requested one learns it from the reply to its request.
-      active = newActive(call.backendId, call.id ?? null, call.agentKey, callName(call));
+      active = newActive(call.backendId, call.id ?? null, call.sessionKey, callName(call));
       const current = active;
       collapsed = false;
       if (current.context) await current.context.resume().catch(() => {});
@@ -339,13 +339,12 @@
     function answer(call) {
       return begin(call, () => command(call.backendId, {type: 'call_answer', callId: call.id}));
     }
-    /** Have an Agent call right now, whether or not its result is new. */
-    function request(agentKey) {
-      const agent = host.agent(agentKey);
-      if (!agent) return;
-      const {backendId, remoteId} = host.splitKey(agentKey);
-      return begin({backendId, agentKey, agentId: remoteId}, async current => {
-        const data = await command(backendId, {type: 'call_request', agentId: remoteId});
+    /** Have a session call right now, whether or not its result is new. */
+    function request(sessionKey) {
+      if (!host.session(sessionKey)) return;
+      const {backendId, remoteId} = host.splitKey(sessionKey);
+      return begin({backendId, sessionKey, sessionId: remoteId}, async current => {
+        const data = await command(backendId, {type: 'call_request', sessionId: remoteId});
         current.callId = data.callId;
         current.model ??= data.model;
       });
@@ -619,7 +618,7 @@
       );
       const parts = [head];
       if (active) parts.push(activeView());
-      const others = calls.filter(call => !active || call.agentKey !== active.agentKey);
+      const others = calls.filter(call => !active || call.sessionKey !== active.sessionKey);
       if (others.length) {
         if (active)
           parts.push(node('small', {className: 'call-sub', textContent: `还有 ${others.length} 个来电排队`}));
@@ -651,7 +650,7 @@
           {className: 'call-actions'},
           button('接听', () => void answer(call), '接听来电，听 Agent 汇报', 'call-answer'),
           button('拒接', () => void decline(call), '不接这通电话；结果仍在「待查看」'),
-          button('打开会话', () => host.openAgent(call.agentKey), '直接查看会话（来电随之撤销）')
+          button('打开会话', () => host.openSession(call.sessionKey), '直接查看会话（来电随之撤销）')
         )
       );
     }
@@ -694,7 +693,7 @@
           '静音时麦克风只发送静音'
         ),
         button('打断', interrupt, '让 Agent 停下来，听你说'),
-        button('打开会话', () => host.openAgent(current.agentKey)),
+        button('打开会话', () => host.openSession(current.sessionKey)),
         button('挂断', () => void hangup(), '结束通话；结果仍在「待查看」', 'call-hangup')
       );
       return node('div', {className: 'call-active'}, status, transcript, form, controls);

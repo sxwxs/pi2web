@@ -81,7 +81,7 @@ export class SessionNamer {
   ) {
     this.config = {apiKey: '', ...DEFAULT_SESSION_NAMER, ...strip(config)};
   }
-  subscribe(listener: (agentId: string, event: SessionNamerEvent) => void) {
+  subscribe(listener: (sessionId: string, event: SessionNamerEvent) => void) {
     this.emitter.on('event', listener);
     return () => this.emitter.off('event', listener);
   }
@@ -91,57 +91,57 @@ export class SessionNamer {
     this.lastAssistant.clear();
     this.lastPrompt.clear();
   }
-  recordUserPrompt(agentId: string, prompt: string) {
+  recordUserPrompt(sessionId: string, prompt: string) {
     const value = prompt.trim();
-    if (value) this.lastPrompt.set(agentId, value);
+    if (value) this.lastPrompt.set(sessionId, value);
   }
-  private emit(agentId: string, event: SessionNamerEvent) {
-    this.emitter.emit('event', agentId, event);
+  private emit(sessionId: string, event: SessionNamerEvent) {
+    this.emitter.emit('event', sessionId, event);
   }
   handleAgentEvent(
-    agentId: string,
+    sessionId: string,
     event: {type: string; [key: string]: unknown},
     context: SessionNamerContext = {}
   ) {
     if (this.closed) return;
     if (event.type === 'before_agent_start' && typeof event.prompt === 'string')
-      return void this.recordUserPrompt(agentId, event.prompt);
+      return void this.recordUserPrompt(sessionId, event.prompt);
     if (event.type === 'agent_start') {
-      if (typeof event.message === 'string') this.recordUserPrompt(agentId, event.message);
+      if (typeof event.message === 'string') this.recordUserPrompt(sessionId, event.message);
       return;
     }
     if (event.type === 'message_end') {
       const text = assistantText(event.message);
-      if (text) this.lastAssistant.set(agentId, text);
+      if (text) this.lastAssistant.set(sessionId, text);
       return;
     }
     if (event.type !== 'agent_settled') return;
-    const finalOutput = this.lastAssistant.get(agentId) ?? '',
-      userPrompt = this.lastPrompt.get(agentId) ?? '';
-    this.lastAssistant.delete(agentId);
-    this.lastPrompt.delete(agentId);
+    const finalOutput = this.lastAssistant.get(sessionId) ?? '',
+      userPrompt = this.lastPrompt.get(sessionId) ?? '';
+    this.lastAssistant.delete(sessionId);
+    this.lastPrompt.delete(sessionId);
     if (context.sessionName?.trim() || !context.setSessionName) return;
     if (!userPrompt && !finalOutput) return;
-    void this.nameSession(agentId, userPrompt, finalOutput, context.setSessionName);
+    void this.nameSession(sessionId, userPrompt, finalOutput, context.setSessionName);
   }
   /** Generates and applies a name. Exposed so callers can trigger naming outside the event stream. */
   async nameSession(
-    agentId: string,
+    sessionId: string,
     userPrompt: string,
     finalOutput: string,
     apply: (name: string) => Promise<void> | void
   ) {
-    if (this.pending.has(agentId)) return;
-    this.pending.add(agentId);
+    if (this.pending.has(sessionId)) return;
+    this.pending.add(sessionId);
     try {
       const name = await this.requestName(userPrompt, finalOutput);
       if (!name) throw new Error('Naming endpoint returned no session name');
       await apply(name);
-      this.emit(agentId, {type: 'session_name_generated', name});
+      this.emit(sessionId, {type: 'session_name_generated', name});
     } catch (error) {
-      this.emit(agentId, {type: 'session_name_error', message: (error as Error).message});
+      this.emit(sessionId, {type: 'session_name_error', message: (error as Error).message});
     } finally {
-      this.pending.delete(agentId);
+      this.pending.delete(sessionId);
     }
   }
   private async requestName(userPrompt: string, finalOutput: string) {

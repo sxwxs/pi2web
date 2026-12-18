@@ -1,22 +1,24 @@
 import type http from 'node:http';
 import type {ScheduleManager} from '../schedules.js';
 import type {WatchHub} from '../cross-agent/watch-hub.js';
+import type {Sessions} from '../sessions.js';
 import {json} from './utils.js';
 
 export type ScheduleRouteContext = {
   schedules: ScheduleManager;
   watchHub: WatchHub;
+  sessions: Sessions;
   body(): Promise<any>;
 };
 
 /**
- * REST routes for scheduled Agent tasks and the completion watches of Agents:
+ * REST routes for scheduled Agent tasks and the completion watches of sessions:
  * - `GET/POST /api/v1/schedules`
  * - `GET/PUT/DELETE /api/v1/schedules/:id`
  * - `POST /api/v1/schedules/:id/run`
  * - `GET /api/v1/schedules/:id/runs` & `GET /api/v1/schedule-runs`
  * - `POST /api/v1/schedule-runs/:runId/open`
- * - `GET/DELETE /api/v1/agents/:id/watches[/:watchId]`
+ * - `GET/DELETE /api/v1/sessions/:id/watches[/:watchId]`
  */
 export async function handleScheduleAndWatchRoutes(
   ctx: ScheduleRouteContext,
@@ -62,10 +64,10 @@ export async function handleScheduleAndWatchRoutes(
     }
     if (parts.length === 5 && req.method === 'POST' && parts[4] === 'open') {
       const runId = decodeURIComponent(parts[3]);
-      return send(200, {data: {agent: await ctx.schedules.openRunAgent(runId)}});
+      return send(200, {data: {session: await ctx.schedules.openRunSession(runId)}});
     }
   }
-  if (parts[2] === 'agents' && parts[4] === 'watches') {
+  if (parts[2] === 'sessions' && parts[4] === 'watches') {
     const id = decodeURIComponent(parts[3]);
     if (parts.length === 5 && req.method === 'GET')
       return send(200, {data: {watches: ctx.watchHub.listFor(id)}});

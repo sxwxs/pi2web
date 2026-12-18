@@ -14,7 +14,7 @@ import type {PromptTemplate} from '../src/prompt-templates.js';
 import {PromptTemplateStore} from '../src/prompt-templates.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 
 const template = (name: string, description: string, content = `${description} content`): PromptTemplate => ({
   name,
@@ -50,13 +50,13 @@ function models(next: string, options: {template?: [string, number]; draft?: str
   });
   return {fetcher: fetcher as unknown as typeof fetch, calls};
 }
-const settle = (advisor: FollowUpAdvisor, agentId = 'a1', extra: Record<string, unknown> = {}) => {
-  advisor.handleAgentEvent(agentId, {type: 'agent_start'});
-  advisor.handleAgentEvent(agentId, {
+const settle = (advisor: FollowUpAdvisor, sessionId = 'a1', extra: Record<string, unknown> = {}) => {
+  advisor.handleAgentEvent(sessionId, {type: 'agent_start'});
+  advisor.handleAgentEvent(sessionId, {
     type: 'message_end',
     message: {role: 'user', content: '修复失败的测试'}
   });
-  advisor.handleAgentEvent(agentId, {
+  advisor.handleAgentEvent(sessionId, {
     type: 'message_end',
     message: {
       role: 'assistant',
@@ -65,11 +65,11 @@ const settle = (advisor: FollowUpAdvisor, agentId = 'a1', extra: Record<string, 
       ...extra
     }
   });
-  advisor.handleAgentEvent(agentId, {type: 'agent_settled'});
+  advisor.handleAgentEvent(sessionId, {type: 'agent_settled'});
 };
-const ready = async (advisor: FollowUpAdvisor, agentId = 'a1') => {
-  await vi.waitFor(() => expect(advisor.current(agentId)?.state).not.toBe('analyzing'));
-  return advisor.current(agentId)!;
+const ready = async (advisor: FollowUpAdvisor, sessionId = 'a1') => {
+  await vi.waitFor(() => expect(advisor.current(sessionId)?.state).not.toBe('analyzing'));
+  return advisor.current(sessionId)!;
 };
 
 describe('follow-up advisor', () => {
@@ -81,7 +81,7 @@ describe('follow-up advisor', () => {
     });
     advisor.updateSettings({enabled: true});
     const seen: unknown[] = [];
-    advisor.subscribe((agentId, advice) => seen.push([agentId, advice?.state ?? null]));
+    advisor.subscribe((sessionId, advice) => seen.push([sessionId, advice?.state ?? null]));
     settle(advisor);
     expect(advisor.current('a1')?.state).toBe('analyzing');
     expect(await ready(advisor)).toMatchObject({
@@ -189,7 +189,7 @@ describe('follow-up advisor', () => {
     const advisor = new FollowUpAdvisor({fetcher});
     advisor.updateSettings({enabled: true});
     const seen: unknown[] = [];
-    advisor.subscribe((_agentId, advice) => seen.push(advice?.state ?? null));
+    advisor.subscribe((_sessionId, advice) => seen.push(advice?.state ?? null));
     settle(advisor);
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     advisor.handleAgentEvent('a1', {type: 'agent_start'});
@@ -260,13 +260,13 @@ describe('follow-up advice over the API', () => {
   });
   const start = async (dataDir: string) => {
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
     server = new RemotePiServer({
       port: 0,
       noAuth: true,
       dataDir,
       workspaces,
-      agents,
+      sessions,
       promptTemplates: new PromptTemplateStore(() => path.join(dataDir, 'prompts')),
       followUpFetcher: models('continue').fetcher
     });
@@ -283,7 +283,7 @@ describe('follow-up advice over the API', () => {
     return {base, call};
   };
 
-  it('persists settings, replays advice after agent states, and broadcasts a dismissal', async () => {
+  it('persists settings, replays advice after session states, and broadcasts a dismissal', async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'pi2web-follow-up-')),
       root = await mkdtemp(path.join(tmpdir(), 'pi2web-follow-up-ws-'));
     let {base, call} = await start(dataDir);
@@ -303,8 +303,8 @@ describe('follow-up advice over the API', () => {
     expect((await call('/api/v1/system/status')).body.data.followUpAdviceEnabled).toBe(true);
 
     const workspace = (await call('/api/v1/workspaces', 'POST', {label: 'ws', rootPath: root})).body.data;
-    const agent = (await call('/api/v1/agents', 'POST', {workspaceId: workspace.id})).body.data;
-    await server!.followUp.analyze(agent.agentId, 'do it', 'Done with step 1 of 3. Continue?');
+    const session = (await call('/api/v1/sessions', 'POST', {workspaceId: workspace.id})).body.data;
+    await server!.followUp.analyze(session.sessionId, 'do it', 'Done with step 1 of 3. Continue?');
     const ws = new WebSocket(base.replace('http', 'ws') + '/api/v1/ws'),
       messages: any[] = [];
     ws.on('message', raw => messages.push(JSON.parse(String(raw))));
@@ -312,21 +312,23 @@ describe('follow-up advice over the API', () => {
     ws.send(JSON.stringify({type: 'subscribe_all'}));
     await vi.waitFor(() => expect(messages.some(m => m.type === 'subscribed_all')).toBe(true));
     const types = messages.map(m => m.type);
-    expect(types.indexOf('follow_up_advice')).toBeGreaterThan(types.indexOf('agent_state'));
+    expect(types.indexOf('follow_up_advice')).toBeGreaterThan(types.indexOf('session_state'));
     expect(messages.find(m => m.type === 'follow_up_advice')).toMatchObject({
-      agentId: agent.agentId,
+      sessionId: session.sessionId,
       advice: {state: 'ready', outcome: 'continue'}
     });
     for (const message of messages.filter(m => m.type === 'follow_up_advice'))
       expect(Check(schema, message)).toBe(true);
-    expect((await call(`/api/v1/agents/${agent.agentId}/follow-up-advice`, 'DELETE')).body.data).toEqual({
+    expect(
+      (await call(`/api/v1/sessions/${session.sessionId}/follow-up-advice`, 'DELETE')).body.data
+    ).toEqual({
       dismissed: true
     });
     await vi.waitFor(() =>
-      expect(messages.at(-1)).toEqual({type: 'follow_up_advice', agentId: agent.agentId, advice: null})
+      expect(messages.at(-1)).toEqual({type: 'follow_up_advice', sessionId: session.sessionId, advice: null})
     );
     expect(Check(schema, messages.at(-1))).toBe(true);
-    expect((await call('/api/v1/agents/missing/follow-up-advice', 'DELETE')).status).toBe(404);
+    expect((await call('/api/v1/sessions/missing/follow-up-advice', 'DELETE')).status).toBe(404);
     ws.close();
   });
 });

@@ -135,7 +135,7 @@ function setup({storage = {} as Record<string, string>} = {}) {
       parent.append(el);
       return el;
     };
-  const toolbar = add('div', 'agentToolbar');
+  const toolbar = add('div', 'sessionToolbar');
   const buttons = Object.fromEntries(
     ['undo', 'safePause', 'controls', 'abort'].map(id => [id, add('button', id, toolbar)])
   );
@@ -151,13 +151,13 @@ function setup({storage = {} as Record<string, string>} = {}) {
     openConfig = add('button', 'openConfig'),
     sessionFilter = add('input', 'sessionFilter');
   const sessions = ['a', 'b', 'c', 'd'].map(id => ({
-      key: `agent:${id}`,
-      kind: 'agent',
-      item: {agentId: id},
+      key: `session:${id}`,
+      kind: 'session',
+      item: {sessionKey: id},
       attention: false
     })),
     listed = {items: sessions},
-    selected = {key: 'agent:a' as string | null},
+    selected = {key: 'session:a' as string | null},
     visible = {count: 3};
   const host = {
     document: doc,
@@ -354,17 +354,17 @@ describe('shortcuts on the page', () => {
   it('highlights with j/k from the open session, loads more at the end, and opens with Enter', () => {
     const h = setup();
     expect(h.press('j').defaultPrevented).toBe(true);
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
     h.press('j');
     h.press('j');
-    expect(h.cursor()).toBe('agent:d');
+    expect(h.cursor()).toBe('session:d');
     expect(h.host.reveal).toHaveBeenLastCalledWith(3);
     h.press('k');
-    expect(h.cursor()).toBe('agent:c');
+    expect(h.cursor()).toBe('session:c');
     h.press('Enter');
     expect(h.host.open).toHaveBeenCalledWith(h.sessions[2]);
     // The app reports the selection; the highlight then rests on it, hidden.
-    h.shortcuts.noteSelection('agent:c');
+    h.shortcuts.noteSelection('session:c');
     expect(h.cursor()).toBeNull();
     h.press('Enter');
     expect(h.host.open).toHaveBeenCalledTimes(1);
@@ -372,15 +372,15 @@ describe('shortcuts on the page', () => {
 
   it('jumps back to the previous session and to sessions waiting for the user', () => {
     const h = setup();
-    h.shortcuts.noteSelection('agent:a');
-    h.shortcuts.noteSelection('agent:d');
+    h.shortcuts.noteSelection('session:a');
+    h.shortcuts.noteSelection('session:d');
     h.press('`');
     expect(h.host.open).toHaveBeenCalledWith(h.sessions[0]);
     h.press('n');
     expect(h.host.toast).toHaveBeenCalledWith('没有等你处理的 Session');
     h.sessions[1].attention = true;
     h.press('n');
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
   });
 
   it('binds and clears the key of the highlighted session, else of the open one', () => {
@@ -479,7 +479,7 @@ describe('shortcuts on the page', () => {
     h.toolbar.hidden = true;
     h.press('r');
     expect(h.buttons.undo.clicks).toBe(1);
-    expect(h.host.toast).toHaveBeenLastCalledWith('Undo：请先打开一个 Agent');
+    expect(h.host.toast).toHaveBeenLastCalledWith('Undo：请先打开一个 Session');
   });
 
   it('aborts only on a second Q within 1.5 s', () => {
@@ -499,7 +499,7 @@ describe('shortcuts on the page', () => {
   it('does not carry an armed Abort over to another session', () => {
     const h = setup();
     h.press('Q');
-    h.shortcuts.noteSelection('agent:b');
+    h.shortcuts.noteSelection('session:b');
     h.press('Q');
     expect(h.buttons.abort.clicks).toBe(0);
     expect(h.host.toast).toHaveBeenLastCalledWith('再按一次 Q 中止当前运行');
@@ -563,7 +563,7 @@ describe('shortcuts on the page', () => {
     const h = setup();
     const cards = h.addCards('u1:user', 'a1', 'u2:user', 'a2');
     expect(h.side()).toBe('列表');
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     expect(h.focused()).toBe(cards[3]);
     expect(h.side()).toBe('对话');
     h.press('k');
@@ -585,23 +585,23 @@ describe('shortcuts on the page', () => {
   it('h and l switch between the list and the transcript, each keeping its place', () => {
     const h = setup();
     const cards = h.addCards('u1:user', 'a1', 'u2:user', 'a2');
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     h.press('k');
     h.press('h');
-    expect(h.cursor()).toBe('agent:a');
+    expect(h.cursor()).toBe('session:a');
     expect(h.focused()).toBeNull();
     expect(h.side()).toBe('列表');
     h.press('j');
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
     // e works on the transcript's block from the list, which keeps the focus.
     h.press('e');
     expect(cards[2].open).toBe(true);
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
     h.press('l');
     expect(h.focused()).toBe(cards[2]);
     expect(h.cursor()).toBeNull();
     h.press('h');
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
     h.press('Enter');
     expect(h.host.open).toHaveBeenCalledWith(h.sessions[1]);
   });
@@ -609,25 +609,25 @@ describe('shortcuts on the page', () => {
   it('n and N go to the list from the transcript', () => {
     const h = setup();
     h.addCards('u1:user', 'a1');
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     h.sessions[2].attention = true;
     h.press('n');
-    expect(h.cursor()).toBe('agent:c');
+    expect(h.cursor()).toBe('session:c');
     expect(h.focused()).toBeNull();
     h.press('j');
-    expect(h.cursor()).toBe('agent:d');
+    expect(h.cursor()).toBe('session:d');
   });
 
-  it('without an Agent shown, keys stay on the list and l says why', () => {
+  it('without a session shown, keys stay on the list and l says why', () => {
     const h = setup();
     h.addCards('u1:user', 'a1');
     h.form.hidden = true;
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     expect(h.focused()).toBeNull();
     h.press('j');
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
     h.press('l');
-    expect(h.host.toast).toHaveBeenLastCalledWith('右侧还没有打开的 Agent');
+    expect(h.host.toast).toHaveBeenLastCalledWith('右侧还没有打开的 Session');
     h.terminalView.hidden = false;
     h.press('l');
     expect(h.host.toast).toHaveBeenLastCalledWith('Terminal 没有对话；按 i 进入 Terminal');
@@ -637,7 +637,7 @@ describe('shortcuts on the page', () => {
     const h = setup();
     const cards = h.addCards('u1:user', 'a1');
     h.host.following.mockReturnValue(true);
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     const [newer] = h.addCards('t1:tool');
     h.shortcuts.transcriptChanged();
     expect(h.focused()).toBe(newer);
@@ -660,7 +660,7 @@ describe('shortcuts on the page', () => {
   it('keeps the focus on a re-rendered card of the same item, and gives a vanished one to the newest', () => {
     const h = setup();
     const cards = h.addCards('u1:user', 'a1', 'u2:user', 'a2');
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     h.shortcuts.focusBlock(cards[1]);
     const again = h.card('a1');
     cards[1].remove();
@@ -677,7 +677,7 @@ describe('shortcuts on the page', () => {
     const h = setup();
     const older = h.add('button', 'loadOlderMessages'),
       cards = h.addCards('a0', 'u1:user', 'a1');
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     h.press('g');
     h.press('g');
     expect(h.focused()).toBe(cards[0]);
@@ -694,7 +694,7 @@ describe('shortcuts on the page', () => {
     h.addCards('u1:user');
     const group = h.addGroup('t1', 't2');
     h.host.following.mockReturnValue(true);
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     expect(h.focused()).toBe(group);
     // Opened, the newest group's cards become the newest blocks; the focus stays on the group.
     h.press('Enter');
@@ -716,7 +716,7 @@ describe('shortcuts on the page', () => {
     h.addCards('u1:user', 'a1');
     const group = h.addGroup('t1', 't2');
     h.host.following.mockReturnValue(true);
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     h.press('h');
     // A click on the group's summary: the app moves the focus, then the browser opens the group.
     h.shortcuts.focusBlock(group);
@@ -732,7 +732,7 @@ describe('shortcuts on the page', () => {
     const cards = h.addCards('a0', 'u1:user', 'a1'),
       group = h.addGroup('t1');
     h.addCards('u2:user', 'a2');
-    h.shortcuts.noteSelection('agent:a');
+    h.shortcuts.noteSelection('session:a');
     // Opened, the focus is on the newest block.
     expect(h.shortcuts.focusedItemId()).toBe('a2');
     h.press('h');
@@ -781,9 +781,9 @@ describe('shortcuts on the page', () => {
 
   it('focuses the session filter with f, moves focus to the filtered list, and keeps ` working across filters', () => {
     const h = setup();
-    h.shortcuts.noteSelection('agent:a');
-    h.shortcuts.noteSelection('agent:d');
-    h.selected.key = 'agent:d';
+    h.shortcuts.noteSelection('session:a');
+    h.shortcuts.noteSelection('session:d');
+    h.selected.key = 'session:d';
     // Narrow the list to only b and c; neither current (d) nor previous (a) is in it.
     h.listed.items = [h.sessions[1], h.sessions[2]];
 
@@ -795,15 +795,15 @@ describe('shortcuts on the page', () => {
 
     // focusList({preferFirst: true}) highlights the first match without opening it.
     expect(h.shortcuts.focusList({preferFirst: true})).toBe(true);
-    expect(h.cursor()).toBe('agent:b');
+    expect(h.cursor()).toBe('session:b');
     expect(h.side()).toBe('列表');
     expect(h.host.open).not.toHaveBeenCalled();
 
     // j/k stay within the filtered results.
     h.press('j');
-    expect(h.cursor()).toBe('agent:c');
+    expect(h.cursor()).toBe('session:c');
     h.press('j');
-    expect(h.cursor()).toBe('agent:c');
+    expect(h.cursor()).toBe('session:c');
 
     // ` still switches back to the previous session even when filtered out.
     h.press('`');

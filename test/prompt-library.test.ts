@@ -9,7 +9,7 @@ import {parseFrontmatter} from '@earendil-works/pi-coding-agent';
 import {PromptTemplateStore, formatPromptTemplateFile} from '../src/prompt-templates.js';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 
 const source = readFileSync(new URL('../web/prompt-library.js', import.meta.url), 'utf8');
 const window = {} as any;
@@ -181,15 +181,15 @@ describe('prompt library API', () => {
   async function start() {
     const dataDir = await temp('pi2web-library-'),
       root = await temp('pi2web-library-ws-'),
-      promptsDir = path.join(await temp('pi2web-agentdir-'), 'prompts');
+      promptsDir = path.join(await temp('pi2web-sessiondir-'), 'prompts');
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+      sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
     server = new RemotePiServer({
       port: 0,
       noAuth: true,
       dataDir,
       workspaces,
-      agents,
+      sessions,
       promptTemplates: new PromptTemplateStore(() => promptsDir)
     });
     const address = await server.start(),
@@ -203,14 +203,14 @@ describe('prompt library API', () => {
       return {status: response.status, body: (await response.json()) as any};
     };
     const workspace = (await call('/api/v1/workspaces', 'POST', {label: 'ws', rootPath: root})).body.data;
-    const agent = (await call('/api/v1/agents', 'POST', {workspaceId: workspace.id})).body.data;
-    return {base, call, agent, promptsDir};
+    const session = (await call('/api/v1/sessions', 'POST', {workspaceId: workspace.id})).body.data;
+    return {base, call, session, promptsDir};
   }
 
   it('records every input a person sends, newest first and without duplicates', async () => {
-    const {base, call, agent} = await start();
-    await call(`/api/v1/agents/${agent.agentId}/prompt`, 'POST', {message: 'first prompt'});
-    await call(`/api/v1/agents/${agent.agentId}/bash`, 'POST', {
+    const {base, call, session} = await start();
+    await call(`/api/v1/sessions/${session.sessionId}/prompt`, 'POST', {message: 'first prompt'});
+    await call(`/api/v1/sessions/${session.sessionId}/bash`, 'POST', {
       command: 'git status',
       excludeFromContext: true
     });
@@ -220,12 +220,17 @@ describe('prompt library API', () => {
       ws.on('message', raw => JSON.parse(String(raw)).type === 'command_result' && resolve(undefined))
     );
     ws.send(
-      JSON.stringify({type: 'follow-up', requestId: 'r1', agentId: agent.agentId, message: 'via socket'})
+      JSON.stringify({
+        type: 'follow-up',
+        requestId: 'r1',
+        sessionId: session.sessionId,
+        message: 'via socket'
+      })
     );
     await acknowledged;
     ws.close();
     await new Promise(resolve => setTimeout(resolve, 20));
-    await call(`/api/v1/agents/${agent.agentId}/prompt`, 'POST', {message: '  first prompt  '});
+    await call(`/api/v1/sessions/${session.sessionId}/prompt`, 'POST', {message: '  first prompt  '});
     const items = (await call('/api/v1/prompt-history')).body.data.items;
     expect(items.map((item: any) => item.text)).toEqual(['first prompt', 'via socket', '!!git status']);
     expect(Date.parse(items[0].usedAt)).toBeGreaterThan(0);

@@ -17,7 +17,7 @@ export const STARTER_AGENT_TEMPLATES: Record<string, AgentTemplateInput> = {
 - 用 \`pi2web_list_models\` 查看可用模型。若用户已指定模型列表则严格使用；若用户未指定，选 2–3 个不同系列的高能力模型并向用户说明。
 
 ## 2. 并行盲审（同一 notifyGroup）
-- 为每位评审员调用 \`pi2web_create_agent\` 创建独立的 code agent（目标项目目录、对应 \`model\`、清晰 \`sessionName\` 如 \`[Review] <model> - <主题>\`），全部设置：
+- 为每位评审员调用 \`pi2web_create_session\` 创建独立的 session（目标项目目录、对应 \`model\`、清晰 \`sessionName\` 如 \`[Review] <model> - <主题>\`），全部设置：
   - \`notifyOnComplete: true\`
   - 同一个 \`notifyGroup\`（例如 \`review-r1-<短标签>\`），这样 pi2web 会在所有评审员都结束后一次性唤醒你。
 - 每位评审员的 \`initialPrompt\` 必须明确包含：

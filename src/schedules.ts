@@ -4,7 +4,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {randomUUID} from 'node:crypto';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
-import type {AgentManager, AgentRecord} from './agents.js';
+import type {Sessions, SessionRecord} from './sessions.js';
 import type {AgentTemplateStore} from './agent-templates.js';
 import type {MetadataStore} from './metadata-store.js';
 import type {WorkspaceStore} from './workspaces.js';
@@ -21,7 +21,8 @@ import {assistantText, clipSummaryField} from './voice.js';
  * - `memory.md`: optional persistent scratchpad that the task prompt can read/update across runs
  */
 export type ScheduleKind = 'cron' | 'interval' | 'once';
-export type ScheduleNotifyMode = 'none' | 'mail' | 'agent';
+export type ScheduleNotifyMode = 'none' | 'mail' | 'session';
+const NOTIFY_MODES: readonly string[] = ['none', 'mail', 'session'] satisfies ScheduleNotifyMode[];
 export type ScheduleRunStatus = 'running' | 'completed' | 'error' | 'aborted' | 'timed_out' | 'skipped';
 
 export const DEFAULT_SCHEDULE_TIMEOUT_SECONDS = 1800;
@@ -44,7 +45,7 @@ export type ScheduledTask = {
   /** Per-run timeout in seconds; 0 disables timeout protection. Default 1800 (30 min). */
   timeoutSeconds: number;
   notifyMode: ScheduleNotifyMode;
-  notifyAgentId?: string;
+  notifySessionId?: string;
   historyDir: string;
   nextRunAt?: string;
   lastRunAt?: string;
@@ -57,7 +58,7 @@ export type ScheduledRun = {
   id: string;
   taskId: string;
   taskName: string;
-  agentId?: string;
+  sessionId?: string;
   sessionFile?: string;
   status: ScheduleRunStatus;
   startedAt: string;
@@ -80,7 +81,7 @@ export type ScheduleTaskInput = {
   templateId?: string | null;
   timeoutSeconds?: number;
   notifyMode?: ScheduleNotifyMode;
-  notifyAgentId?: string | null;
+  notifySessionId?: string | null;
 };
 
 export type ScheduleEvent = {
@@ -93,13 +94,13 @@ export type ScheduleEvent = {
 export type SchedulerOptions = {
   connection: () => Database.Database;
   schedulesDir: string;
-  agents: AgentManager;
+  sessions: Sessions;
   workspaces: WorkspaceStore;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
   mailNotifier?: MailNotifier;
-  /** Server-wide cleanup for an archived Agent (watches, unseen result, calls). */
-  onAgentRemoved?: (agentId: string) => void;
+  /** Server-wide cleanup for an archived session (watches, unseen result, calls). */
+  onSessionRemoved?: (sessionId: string) => void;
   tickMs?: number;
   now?: () => number;
   log?: (message: string) => void;
@@ -262,10 +263,10 @@ export class ScheduleManager {
   private emitter = new EventEmitter();
   private timer?: ReturnType<typeof setInterval>;
   private unsubscribe?: () => void;
-  private activeByTask = new Map<string, {runId: string; agentId?: string; taskId: string}>();
-  private activeByAgent = new Map<string, {runId: string; taskId: string; timedOut?: boolean}>();
-  /** Retains scheduled-run Agent IDs until archival completes so settlement listeners skip them reliably. */
-  private scheduledAgents = new Set<string>();
+  private activeByTask = new Map<string, {runId: string; sessionId?: string; taskId: string}>();
+  private activeBySession = new Map<string, {runId: string; taskId: string; timedOut?: boolean}>();
+  /** Retains scheduled-run session IDs until archival completes so settlement listeners skip them reliably. */
+  private scheduledSessions = new Set<string>();
   private runTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
   private lastReply = new Map<string, {text: string; error?: string}>();
   private inFlight = new Set<Promise<unknown>>();
@@ -276,9 +277,9 @@ export class ScheduleManager {
     this.now = options.now ?? (() => Date.now());
   }
 
-  /** Whether `agentId` belongs to a scheduled run (so generic mail/voice/follow-up skips it). */
-  isScheduledAgent(agentId: string) {
-    return this.scheduledAgents.has(agentId);
+  /** Whether `sessionId` belongs to a scheduled run (so generic mail/voice/follow-up skips it). */
+  isScheduledSession(sessionId: string) {
+    return this.scheduledSessions.has(sessionId);
   }
 
   subscribe(listener: (event: ScheduleEvent) => void) {
@@ -306,7 +307,8 @@ export class ScheduleManager {
         template_id TEXT,
         timeout_seconds INTEGER NOT NULL DEFAULT ${DEFAULT_SCHEDULE_TIMEOUT_SECONDS},
         notify_mode TEXT NOT NULL DEFAULT 'none',
-        notify_agent_id TEXT,
+        -- The session to notify. Columns keep the names they had before pi2web merged agents into sessions.
+        notify_orchestrator_id TEXT,
         next_run_at INTEGER,
         last_run_at INTEGER,
         last_run_status TEXT,
@@ -317,6 +319,7 @@ export class ScheduleManager {
       CREATE TABLE IF NOT EXISTS scheduled_runs (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
+        -- The session of the run.
         agent_id TEXT,
         session_file TEXT,
         status TEXT NOT NULL,
@@ -332,18 +335,13 @@ export class ScheduleManager {
     `);
     // Additive migration for timeout_seconds.
     const taskCols = this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as {name: string}[];
-    // Results that went to an orchestrator now go to an Agent with cross-agent communication on,
-    // which every former orchestrator is.
-    if (taskCols.some(col => col.name === 'notify_orchestrator_id'))
-      this.db.exec('ALTER TABLE scheduled_tasks RENAME COLUMN notify_orchestrator_id TO notify_agent_id');
-    this.db.exec("UPDATE scheduled_tasks SET notify_mode='agent' WHERE notify_mode='orchestrator'");
     if (!taskCols.some(col => col.name === 'timeout_seconds')) {
       this.db.exec(
         `ALTER TABLE scheduled_tasks ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT ${DEFAULT_SCHEDULE_TIMEOUT_SECONDS}`
       );
     }
     // Any run still marked running from a previous server process did not finish cleanly.
-    // Reconcile both run and task status (interrupted Agents stay inspectable in the sidebar).
+    // Reconcile both run and task status (interrupted sessions stay inspectable in the sidebar).
     const now = this.now();
     this.db.transaction(() => {
       this.db
@@ -373,8 +371,8 @@ export class ScheduleManager {
   start() {
     if (this.closed) return;
     if (!this.unsubscribe) {
-      this.unsubscribe = this.options.agents.subscribeAll((agentId, published) =>
-        this.onAgentEvent(agentId, published.event)
+      this.unsubscribe = this.options.sessions.subscribeAll((sessionId, published) =>
+        this.onAgentEvent(sessionId, published.event)
       );
     }
     if (!this.timer) {
@@ -397,8 +395,8 @@ export class ScheduleManager {
     this.runTimeouts.clear();
     await Promise.allSettled([...this.inFlight]);
     this.activeByTask.clear();
-    this.activeByAgent.clear();
-    this.scheduledAgents.clear();
+    this.activeBySession.clear();
+    this.scheduledSessions.clear();
     this.lastReply.clear();
     this.emitter.removeAllListeners();
   }
@@ -433,7 +431,7 @@ export class ScheduleManager {
       .prepare(
         `INSERT INTO scheduled_tasks(
           id,name,enabled,schedule_kind,schedule_expr,prompt,workspace_id,relative_cwd,
-          model_json,thinking_level,template_id,timeout_seconds,notify_mode,notify_agent_id,
+          model_json,thinking_level,template_id,timeout_seconds,notify_mode,notify_orchestrator_id,
           next_run_at,created_at,updated_at
         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
@@ -451,7 +449,7 @@ export class ScheduleManager {
         validated.templateId ?? null,
         validated.timeoutSeconds,
         validated.notifyMode,
-        validated.notifyAgentId ?? null,
+        validated.notifySessionId ?? null,
         nextRunAt ?? null,
         now,
         now
@@ -474,7 +472,7 @@ export class ScheduleManager {
       templateId: patch.templateId !== undefined ? patch.templateId : existing.templateId,
       timeoutSeconds: patch.timeoutSeconds !== undefined ? patch.timeoutSeconds : existing.timeoutSeconds,
       notifyMode: patch.notifyMode !== undefined ? patch.notifyMode : existing.notifyMode,
-      notifyAgentId: patch.notifyAgentId !== undefined ? patch.notifyAgentId : existing.notifyAgentId
+      notifySessionId: patch.notifySessionId !== undefined ? patch.notifySessionId : existing.notifySessionId
     };
     const validated = this.validateInput(merged, existing);
     const now = this.now();
@@ -491,7 +489,7 @@ export class ScheduleManager {
       .prepare(
         `UPDATE scheduled_tasks SET
           name=?, enabled=?, schedule_kind=?, schedule_expr=?, prompt=?, workspace_id=?, relative_cwd=?,
-          model_json=?, thinking_level=?, template_id=?, timeout_seconds=?, notify_mode=?, notify_agent_id=?,
+          model_json=?, thinking_level=?, template_id=?, timeout_seconds=?, notify_mode=?, notify_orchestrator_id=?,
           next_run_at=?, updated_at=?
         WHERE id=?`
       )
@@ -508,7 +506,7 @@ export class ScheduleManager {
         validated.templateId ?? null,
         validated.timeoutSeconds,
         validated.notifyMode,
-        validated.notifyAgentId ?? null,
+        validated.notifySessionId ?? null,
         nextRunAt,
         now,
         id
@@ -520,7 +518,7 @@ export class ScheduleManager {
     this.getTask(id);
     if (this.activeByTask.has(id))
       throw Object.assign(new Error('Scheduled task is currently running and cannot be deleted'), {
-        code: 'AGENT_BUSY'
+        code: 'TASK_RUNNING'
       });
     this.db.prepare('DELETE FROM scheduled_tasks WHERE id=?').run(id);
   }
@@ -600,7 +598,7 @@ export class ScheduleManager {
     if (this.closed) throw invalid('Scheduler is stopped');
     const task = this.getTask(taskId);
     if (this.activeByTask.has(task.id))
-      throw Object.assign(new Error('Scheduled task is already running'), {code: 'AGENT_BUSY'});
+      throw Object.assign(new Error('Scheduled task is already running'), {code: 'TASK_RUNNING'});
     return this.track(this.executeTask(task, this.now()));
   }
 
@@ -614,86 +612,89 @@ export class ScheduleManager {
   }
 
   /**
-   * Open a past scheduled run's Pi session file as a browsable Agent (or return its existing Agent
-   * if still loaded/active). Reuses any live Agent already attached to the same sessionFile to avoid
-   * duplicate backends writing to one JSONL file, and uses the session file's original cwd.
+   * Open the session of a past scheduled run again, in the session file's original cwd. A run's session
+   * is archived when the run ends; opening it restores that same session (or returns it if still open).
    */
-  async openRunAgent(runId: string): Promise<AgentRecord> {
+  async openRunSession(runId: string): Promise<SessionRecord> {
     const run = this.getRun(runId);
-    if (run.agentId) {
+    if (run.sessionId) {
       try {
-        return {...this.options.agents.get(run.agentId).record};
+        return {...this.options.sessions.get(run.sessionId).record};
       } catch {
-        /* Was archived after completion; check sessionFile below. */
+        /* Archived after completion: open its file below. */
       }
     }
     if (!run.sessionFile || !existsSync(run.sessionFile))
       throw Object.assign(new Error('Run session file is not available'), {code: 'SESSION_NOT_FOUND'});
-    const existing = this.options.agents.list().find(agent => agent.sessionFile === run.sessionFile);
-    if (existing) return existing;
     const task = this.getTask(run.taskId);
     let sessionCwd = '';
     try {
       sessionCwd = SessionManager.open(run.sessionFile).getCwd() || '';
     } catch {}
-    let created: AgentRecord;
+    let created: SessionRecord;
     if (sessionCwd && existsSync(sessionCwd)) {
       const matched = await this.options.workspaces.matchDirectory(sessionCwd).catch(() => undefined);
       created = matched
-        ? await this.options.agents.create(
+        ? await this.options.sessions.create(
             matched.workspace.id,
             path.relative(matched.workspace.rootPath, matched.cwd) || '.',
             run.sessionFile
           )
-        : await this.options.agents.createStandalone(sessionCwd, {sessionFile: run.sessionFile});
+        : await this.options.sessions.createStandalone(sessionCwd, {sessionFile: run.sessionFile});
     } else {
       created = task.workspaceId
-        ? await this.options.agents.create(task.workspaceId, task.relativeCwd || '.', run.sessionFile)
-        : await this.options.agents.createStandalone(task.historyDir, {sessionFile: run.sessionFile});
+        ? await this.options.sessions.create(task.workspaceId, task.relativeCwd || '.', run.sessionFile)
+        : await this.options.sessions.createStandalone(task.historyDir, {sessionFile: run.sessionFile});
     }
     const label = `[定时] ${task.name} · ${run.startedAt.slice(0, 16).replace('T', ' ')}`;
-    await this.options.agents.setSessionName(created.agentId, label).catch(() => {});
-    const record = this.options.agents.get(created.agentId).record;
-    this.options.metadata.saveAgent(record);
+    await this.options.sessions.setSessionName(created.sessionId, label).catch(() => {});
+    const record = this.options.sessions.get(created.sessionId).record;
+    this.options.metadata.saveSession(record);
     return {...record};
   }
 
   private async executeTask(task: ScheduledTask, startedAt: number): Promise<ScheduledRun> {
     if (this.closed) throw invalid('Scheduler is stopped');
     if (this.activeByTask.has(task.id))
-      throw Object.assign(new Error('Scheduled task is already running'), {code: 'AGENT_BUSY'});
+      throw Object.assign(new Error('Scheduled task is already running'), {code: 'TASK_RUNNING'});
     const runId = `run-${randomUUID().slice(0, 12)}`;
     // Reserve synchronously before any I/O or await so concurrent ticks / double-clicks cannot overlap.
     this.activeByTask.set(task.id, {runId, taskId: task.id});
     const dir = this.historyDir(task.id);
-    let agent: AgentRecord | undefined;
+    let session: SessionRecord | undefined;
     try {
       mkdirSync(path.join(dir, 'runs'), {recursive: true});
       const template = task.templateId ? this.options.templates.snapshot(task.templateId) : undefined;
-      agent = task.workspaceId
-        ? await this.options.agents.create(task.workspaceId, task.relativeCwd || '.', undefined, {template})
-        : await this.options.agents.createStandalone(dir, {template});
-      this.scheduledAgents.add(agent.agentId);
+      session = task.workspaceId
+        ? await this.options.sessions.create(task.workspaceId, task.relativeCwd || '.', undefined, {template})
+        : await this.options.sessions.createStandalone(dir, {template});
+      this.scheduledSessions.add(session.sessionId);
       if (this.closed) throw new Error('Scheduler stopped during task startup');
       if (task.model)
-        await this.options.agents.setModel(agent.agentId, task.model.provider, task.model.modelId, false);
-      if (task.thinkingLevel) await this.options.agents.setThinkingLevel(agent.agentId, task.thinkingLevel);
+        await this.options.sessions.setModel(
+          session.sessionId,
+          task.model.provider,
+          task.model.modelId,
+          false
+        );
+      if (task.thinkingLevel)
+        await this.options.sessions.setThinkingLevel(session.sessionId, task.thinkingLevel);
       const runTitle = `[定时] ${task.name} · ${new Date(startedAt).toISOString().slice(0, 16).replace('T', ' ')}`;
-      await this.options.agents.setSessionName(agent.agentId, runTitle).catch(() => {});
+      await this.options.sessions.setSessionName(session.sessionId, runTitle).catch(() => {});
       if (this.closed) throw new Error('Scheduler stopped during task startup');
-      const fresh = this.options.agents.get(agent.agentId).record;
-      this.options.metadata.saveAgent(fresh);
-      agent = fresh;
+      const fresh = this.options.sessions.get(session.sessionId).record;
+      this.options.metadata.saveSession(fresh);
+      session = fresh;
     } catch (error) {
       this.activeByTask.delete(task.id);
-      if (agent) {
-        let failedRecord = agent;
+      if (session) {
+        let failedRecord = session;
         try {
-          failedRecord = {...this.options.agents.get(agent.agentId).record, status: 'unloaded'};
+          failedRecord = {...this.options.sessions.get(session.sessionId).record, status: 'unloaded'};
         } catch {}
-        await this.options.agents.remove(agent.agentId).catch(() => {});
-        this.options.metadata.archiveAgent(failedRecord);
-        this.scheduledAgents.delete(agent.agentId);
+        await this.options.sessions.remove(session.sessionId).catch(() => {});
+        this.options.metadata.archiveSession(failedRecord);
+        this.scheduledSessions.delete(session.sessionId);
       }
       if (!this.closed) {
         const message = (error as Error).message;
@@ -715,55 +716,55 @@ export class ScheduleManager {
       .prepare(
         'INSERT INTO scheduled_runs(id,task_id,agent_id,session_file,status,started_at) VALUES(?,?,?,?,?,?)'
       )
-      .run(runId, task.id, agent.agentId, agent.sessionFile ?? null, 'running', startedAt);
+      .run(runId, task.id, session.sessionId, session.sessionFile ?? null, 'running', startedAt);
     this.db
       .prepare('UPDATE scheduled_tasks SET last_run_at=?, last_run_status=? WHERE id=?')
       .run(startedAt, 'running', task.id);
-    this.activeByTask.set(task.id, {runId, agentId: agent.agentId, taskId: task.id});
-    this.activeByAgent.set(agent.agentId, {runId, taskId: task.id});
+    this.activeByTask.set(task.id, {runId, sessionId: session.sessionId, taskId: task.id});
+    this.activeBySession.set(session.sessionId, {runId, taskId: task.id});
 
     if (task.timeoutSeconds > 0) {
-      const timeoutAgentId = agent.agentId;
+      const timeoutSessionId = session.sessionId;
       const limitSec = task.timeoutSeconds;
       const timer = setTimeout(() => {
-        this.runTimeouts.delete(timeoutAgentId);
-        void this.handleRunTimeout(timeoutAgentId, limitSec);
+        this.runTimeouts.delete(timeoutSessionId);
+        void this.handleRunTimeout(timeoutSessionId, limitSec);
       }, limitSec * 1000);
       timer.unref?.();
-      this.runTimeouts.set(timeoutAgentId, timer);
+      this.runTimeouts.set(timeoutSessionId, timer);
     }
 
     const fullPrompt = buildScheduledPrompt(task, dir, startedAt);
     try {
-      await this.options.agents.submitCommand(agent.agentId, 'prompt', fullPrompt);
+      await this.options.sessions.submitCommand(session.sessionId, 'prompt', fullPrompt);
     } catch (error) {
-      this.finishRun(agent.agentId, 'error', '', (error as Error).message);
+      this.finishRun(session.sessionId, 'error', '', (error as Error).message);
     }
     return this.getRun(runId);
   }
 
-  private async handleRunTimeout(agentId: string, timeoutSeconds: number) {
+  private async handleRunTimeout(sessionId: string, timeoutSeconds: number) {
     if (this.closed) return;
-    const active = this.activeByAgent.get(agentId);
+    const active = this.activeBySession.get(sessionId);
     if (!active) return;
     active.timedOut = true;
-    const reply = this.lastReply.get(agentId)?.text ?? '';
+    const reply = this.lastReply.get(sessionId)?.text ?? '';
     const message = `Timed out after ${timeoutSeconds}s and was aborted automatically`;
     try {
-      await this.options.agents.abortBash(agentId);
+      await this.options.sessions.abortBash(sessionId);
       // Dispose tears down the backend and resolves any pending extension UI dialogs that abort() alone cannot unblock.
-      await this.options.agents.dispose(agentId);
+      await this.options.sessions.dispose(sessionId);
     } catch {}
-    // Finalize immediately if disposal did not already trigger finishRun via agent_unloaded.
-    if (this.activeByAgent.has(agentId)) {
-      this.lastReply.delete(agentId);
-      this.finishRun(agentId, 'timed_out', reply, message);
+    // Finalize immediately if disposal did not already trigger finishRun via session_unloaded.
+    if (this.activeBySession.has(sessionId)) {
+      this.lastReply.delete(sessionId);
+      this.finishRun(sessionId, 'timed_out', reply, message);
     }
   }
 
-  private onAgentEvent(agentId: string, event: {type: string; [key: string]: unknown}) {
+  private onAgentEvent(sessionId: string, event: {type: string; [key: string]: unknown}) {
     if (this.closed) return;
-    const active = this.activeByAgent.get(agentId);
+    const active = this.activeBySession.get(sessionId);
     if (!active) return;
     if (event.type === 'message_end') {
       const msg = event.message as any;
@@ -775,13 +776,13 @@ export class ScheduleManager {
             : msg.errorMessage
               ? String(msg.errorMessage)
               : undefined;
-        this.lastReply.set(agentId, {text, error});
+        this.lastReply.set(sessionId, {text, error});
       }
       return;
     }
     if (event.type === 'agent_settled') {
-      const reply = this.lastReply.get(agentId);
-      this.lastReply.delete(agentId);
+      const reply = this.lastReply.get(sessionId);
+      this.lastReply.delete(sessionId);
       const status: ScheduleRunStatus = active.timedOut
         ? 'timed_out'
         : event.aborted === true || event.paused === true
@@ -794,40 +795,40 @@ export class ScheduleManager {
         : event.paused === true
           ? 'Run was paused before completion'
           : reply?.error;
-      this.finishRun(agentId, status, reply?.text ?? '', error);
+      this.finishRun(sessionId, status, reply?.text ?? '', error);
       return;
     }
-    if (event.type === 'agent_unloaded') {
-      const reply = this.lastReply.get(agentId);
-      this.lastReply.delete(agentId);
+    if (event.type === 'session_unloaded') {
+      const reply = this.lastReply.get(sessionId);
+      this.lastReply.delete(sessionId);
       this.finishRun(
-        agentId,
+        sessionId,
         active.timedOut ? 'timed_out' : 'aborted',
         reply?.text ?? '',
-        active.timedOut ? 'Timed out and was aborted automatically' : 'Agent was stopped'
+        active.timedOut ? 'Timed out and was aborted automatically' : 'Session was stopped'
       );
       return;
     }
     if (event.type === 'command_error') {
-      const reply = this.lastReply.get(agentId);
-      this.lastReply.delete(agentId);
-      const message = typeof event.message === 'string' ? event.message : 'Agent execution error';
-      this.finishRun(agentId, active.timedOut ? 'timed_out' : 'error', reply?.text ?? '', message);
+      const reply = this.lastReply.get(sessionId);
+      this.lastReply.delete(sessionId);
+      const message = typeof event.message === 'string' ? event.message : 'Session execution error';
+      this.finishRun(sessionId, active.timedOut ? 'timed_out' : 'error', reply?.text ?? '', message);
     }
   }
 
-  private finishRun(agentId: string, status: ScheduleRunStatus, output: string, error?: string) {
-    const active = this.activeByAgent.get(agentId);
+  private finishRun(sessionId: string, status: ScheduleRunStatus, output: string, error?: string) {
+    const active = this.activeBySession.get(sessionId);
     if (!active) return;
-    this.activeByAgent.delete(agentId);
+    this.activeBySession.delete(sessionId);
     this.activeByTask.delete(active.taskId);
-    const timer = this.runTimeouts.get(agentId);
+    const timer = this.runTimeouts.get(sessionId);
     if (timer) clearTimeout(timer);
-    this.runTimeouts.delete(agentId);
+    this.runTimeouts.delete(sessionId);
     const finishedAt = this.now();
     let sessionFile: string | undefined;
     try {
-      sessionFile = this.options.agents.get(agentId).record.sessionFile;
+      sessionFile = this.options.sessions.get(sessionId).record.sessionFile;
     } catch {}
     let task: ScheduledTask | undefined;
     try {
@@ -874,9 +875,9 @@ export class ScheduleManager {
       );
     this.db.prepare('UPDATE scheduled_tasks SET last_run_status=? WHERE id=?').run(status, active.taskId);
 
-    // Archive the completed transient Agent before emitting `run_finished` so connected UIs can
+    // Archive the completed transient session before emitting `run_finished` so connected UIs can
     // reconcile their sidebar list cleanly without leaving a stale card behind.
-    void this.archiveTransientAgent(agentId).finally(() => {
+    void this.archiveTransientSession(sessionId).finally(() => {
       if (task) this.emitRunFinished(task, active.runId);
     });
 
@@ -896,17 +897,17 @@ export class ScheduleManager {
     } catch {}
   }
 
-  private async archiveTransientAgent(agentId: string) {
+  private async archiveTransientSession(sessionId: string) {
     try {
-      // Dispose first so an active dialog or late error state never blocks archiving the transient Agent.
-      await this.options.agents.dispose(agentId).catch(() => {});
-      const record = await this.options.agents.archive(agentId);
-      this.options.metadata.archiveAgent(record);
-      this.options.onAgentRemoved?.(agentId);
+      // Dispose first so an active dialog or late error state never blocks archiving the transient session.
+      await this.options.sessions.dispose(sessionId).catch(() => {});
+      const record = await this.options.sessions.archive(sessionId);
+      this.options.metadata.archiveSession(record);
+      this.options.onSessionRemoved?.(sessionId);
     } catch {
       /* Ignore if already removed or still winding down. */
     } finally {
-      this.scheduledAgents.delete(agentId);
+      this.scheduledSessions.delete(sessionId);
     }
   }
 
@@ -934,9 +935,9 @@ export class ScheduleManager {
       ].join('\n');
       await this.options.mailNotifier!.notifyDirect({subject, text: body, kind: 'schedule'});
     }
-    if (task.notifyMode === 'agent' && task.notifyAgentId) {
+    if (task.notifyMode === 'session' && task.notifySessionId) {
       try {
-        const target = this.options.agents.get(task.notifyAgentId).record;
+        const target = this.options.sessions.get(task.notifySessionId).record;
         if (!target.crossAgent) return;
         const message = [
           '[pi2web scheduled task result]',
@@ -947,10 +948,10 @@ export class ScheduleManager {
           '',
           clipSummaryField(output.trim() || '(no text output)', 3000)
         ].join('\n');
-        await this.options.agents.submitCommand(task.notifyAgentId, 'prompt', message);
+        await this.options.sessions.submitCommand(task.notifySessionId, 'prompt', message);
       } catch (notifyError) {
         this.options.log?.(
-          `Scheduled task notification to agent ${task.notifyAgentId} failed: ${(notifyError as Error).message}`
+          `Scheduled task notification to session ${task.notifySessionId} failed: ${(notifyError as Error).message}`
         );
       }
     }
@@ -1025,28 +1026,27 @@ export class ScheduleManager {
     )
       throw invalid(`timeoutSeconds must be an integer between 0 and ${MAX_SCHEDULE_TIMEOUT_SECONDS}`);
     const notifyMode: ScheduleNotifyMode = input.notifyMode ?? 'none';
-    if (!['none', 'mail', 'agent'].includes(notifyMode))
-      throw invalid('notifyMode must be none, mail, or agent');
-    const notifyAgentId =
-      notifyMode === 'agent' && typeof input.notifyAgentId === 'string' && input.notifyAgentId.trim()
-        ? input.notifyAgentId.trim()
+    if (!NOTIFY_MODES.includes(notifyMode)) throw invalid('notifyMode must be none, mail, or session');
+    const notifySessionId =
+      notifyMode === 'session' && typeof input.notifySessionId === 'string' && input.notifySessionId.trim()
+        ? input.notifySessionId.trim()
         : undefined;
-    if (notifyMode === 'agent') {
-      if (!notifyAgentId) throw invalid('notifyAgentId is required when notifyMode is agent');
+    if (notifyMode === 'session') {
+      if (!notifySessionId) throw invalid('notifySessionId is required when notifyMode is session');
       // Validate recipient when enabled or changing recipient, while still allowing disabling a task
       // whose recipient was later archived.
-      const recipientChanged = !existing || notifyAgentId !== existing.notifyAgentId;
+      const recipientChanged = !existing || notifySessionId !== existing.notifySessionId;
       if (enabled || recipientChanged) {
-        let recipient: AgentRecord;
+        let recipient: SessionRecord;
         try {
-          recipient = this.options.agents.get(notifyAgentId).record;
+          recipient = this.options.sessions.get(notifySessionId).record;
         } catch {
-          throw Object.assign(new Error(`Agent not found: ${notifyAgentId}`), {
-            code: 'AGENT_NOT_FOUND'
+          throw Object.assign(new Error(`Session not found: ${notifySessionId}`), {
+            code: 'SESSION_NOT_FOUND'
           });
         }
         if (!recipient.crossAgent)
-          throw invalid(`Agent ${notifyAgentId} does not have cross-agent communication on`);
+          throw invalid(`Session ${notifySessionId} does not have cross-agent communication on`);
       }
     }
     return {
@@ -1062,7 +1062,7 @@ export class ScheduleManager {
       templateId,
       timeoutSeconds,
       notifyMode,
-      notifyAgentId
+      notifySessionId
     };
   }
 
@@ -1089,8 +1089,9 @@ export class ScheduleManager {
         row.timeout_seconds === undefined || row.timeout_seconds === null
           ? DEFAULT_SCHEDULE_TIMEOUT_SECONDS
           : Number(row.timeout_seconds),
-      notifyMode: row.notify_mode ?? 'none',
-      ...(row.notify_agent_id ? {notifyAgentId: row.notify_agent_id} : {}),
+      // A mode this version no longer has (such as 'orchestrator') notifies no one.
+      notifyMode: NOTIFY_MODES.includes(row.notify_mode) ? row.notify_mode : 'none',
+      ...(row.notify_orchestrator_id ? {notifySessionId: row.notify_orchestrator_id} : {}),
       historyDir: this.historyDir(row.id),
       nextRunAt: iso(row.next_run_at),
       lastRunAt: iso(row.last_run_at),
@@ -1105,7 +1106,7 @@ export class ScheduleManager {
       id: row.id,
       taskId: row.task_id,
       taskName: row.task_name ?? row.task_id,
-      ...(row.agent_id ? {agentId: row.agent_id} : {}),
+      ...(row.agent_id ? {sessionId: row.agent_id} : {}),
       ...(row.session_file ? {sessionFile: row.session_file} : {}),
       status: row.status,
       startedAt: new Date(row.started_at).toISOString(),

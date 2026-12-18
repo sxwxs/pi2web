@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import {chmodSync, mkdirSync, statSync} from 'node:fs';
 import path from 'node:path';
-import type {AgentRecord} from './agents.js';
+import type {SessionRecord} from './sessions.js';
 import type {AgentTemplateSnapshot} from './agent-templates.js';
 import type {Workspace} from './workspaces.js';
 import {METADATA_DB_FILE} from './paths.js';
@@ -30,6 +30,34 @@ const asTime = (value: string | Date | number | undefined) => {
   return Number.isFinite(time) ? time : Date.now();
 };
 
+/** A Pi session file the index knows, whether or not it is open in pi2web. */
+export type SessionFileRow = {
+  id: string;
+  path: string;
+  workspaceId?: string;
+  cwd: string;
+  name?: string;
+  parentSessionPath?: string;
+  created: string;
+  modified: string;
+  messageCount: number;
+  firstMessage: string;
+};
+const SESSION_FILE_COLUMNS =
+  'session_file AS path,session_id AS id,workspace_id AS workspaceId,cwd,name,parent_session_path AS parentSessionPath,created_at,last_active_at,message_count AS messageCount,first_message AS firstMessage';
+const sessionFileRow = (row: any): SessionFileRow => ({
+  id: row.id as string,
+  path: row.path as string,
+  workspaceId: (row.workspaceId ?? undefined) as string | undefined,
+  cwd: row.cwd as string,
+  name: (row.name ?? undefined) as string | undefined,
+  parentSessionPath: (row.parentSessionPath ?? undefined) as string | undefined,
+  created: new Date(row.created_at).toISOString(),
+  modified: new Date(row.last_active_at).toISOString(),
+  messageCount: Number(row.messageCount) || 0,
+  firstMessage: String(row.firstMessage ?? '')
+});
+
 export const PROMPT_HISTORY_LIMIT = 500;
 export const PROMPT_HISTORY_MAX_CHARS = 20_000;
 
@@ -56,8 +84,8 @@ const parseTemplate = (value: unknown): AgentTemplateSnapshot | undefined => {
 /** SQLite-backed pi2web metadata. Pi conversation JSONL files remain the source of truth. */
 export class MetadataStore {
   private db?: Database.Database;
-  private pendingAgents = new Map<string, AgentRecord>();
-  private archivedAgents = new Set<string>();
+  private pendingSessions = new Map<string, SessionRecord>();
+  private archivedSessions = new Set<string>();
   private flushTimer?: ReturnType<typeof setTimeout>;
   constructor(private readonly dataDir: string) {}
   get file() {
@@ -84,20 +112,18 @@ export class MetadataStore {
         root_path TEXT NOT NULL UNIQUE,
         created_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS agents (
-        id TEXT PRIMARY KEY,
+      CREATE TABLE IF NOT EXISTS session_state (
+        session_id TEXT PRIMARY KEY,
         workspace_id TEXT,
-        session_id TEXT NOT NULL,
         session_file TEXT,
         session_name TEXT,
         cwd TEXT NOT NULL,
         status TEXT NOT NULL,
-        profile TEXT NOT NULL DEFAULT 'default',
+        cross_agent INTEGER NOT NULL DEFAULT 0,
         template TEXT,
         created_at INTEGER NOT NULL,
         last_active_at INTEGER NOT NULL,
         archived_at INTEGER,
-        cross_agent INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS settings (
@@ -127,66 +153,46 @@ export class MetadataStore {
         used_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS prompt_history_recent ON prompt_history(used_at DESC,id DESC);
-      CREATE INDEX IF NOT EXISTS agents_active_recent ON agents(last_active_at DESC,id DESC) WHERE archived_at IS NULL;
-      CREATE INDEX IF NOT EXISTS agents_workspace_active_recent ON agents(workspace_id,last_active_at DESC,id DESC) WHERE archived_at IS NULL;
+      CREATE INDEX IF NOT EXISTS session_state_open_recent ON session_state(last_active_at DESC,session_id DESC) WHERE archived_at IS NULL;
       CREATE INDEX IF NOT EXISTS sessions_active_recent ON sessions(last_active_at DESC,session_id DESC) WHERE archived_at IS NULL;
       CREATE INDEX IF NOT EXISTS sessions_workspace_active_recent ON sessions(workspace_id,last_active_at DESC,session_id DESC) WHERE archived_at IS NULL;
       CREATE INDEX IF NOT EXISTS sessions_cwd_active_recent ON sessions(cwd,last_active_at DESC,session_id DESC) WHERE archived_at IS NULL;
     `);
-    // Additive migration: old normal Agents stay normal after an upgrade.
-    const agentColumns = db.prepare('PRAGMA table_info(agents)').all() as {name: string; notnull: number}[];
-    if (!agentColumns.some(column => column.name === 'profile'))
-      db.exec("ALTER TABLE agents ADD COLUMN profile TEXT NOT NULL DEFAULT 'default'");
-    // System prompt template snapshot (JSON). Agents created before templates existed use Pi's prompt.
-    if (!agentColumns.some(column => column.name === 'template'))
-      db.exec('ALTER TABLE agents ADD COLUMN template TEXT');
-    // Standalone scheduled Agents (and former orchestrators) have no Workspace. Rebuild the table in place for older DBs
-    // where workspace_id was NOT NULL; foreign_keys is paused only for the swap inside one transaction.
-    if (agentColumns.some(column => column.name === 'workspace_id' && column.notnull === 1)) {
-      db.pragma('foreign_keys = OFF');
-      try {
-        db.transaction(() => {
-          db.exec(`
-            CREATE TABLE agents_next (
-              id TEXT PRIMARY KEY,
-              workspace_id TEXT,
-              session_id TEXT NOT NULL,
-              session_file TEXT,
-              session_name TEXT,
-              cwd TEXT NOT NULL,
-              status TEXT NOT NULL,
-              profile TEXT NOT NULL DEFAULT 'default',
-              template TEXT,
-              created_at INTEGER NOT NULL,
-              last_active_at INTEGER NOT NULL,
-              archived_at INTEGER,
-              FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-            );
-            INSERT INTO agents_next(id,workspace_id,session_id,session_file,session_name,cwd,status,profile,template,created_at,last_active_at,archived_at)
-              SELECT id,workspace_id,session_id,session_file,session_name,cwd,status,profile,template,created_at,last_active_at,archived_at FROM agents;
-            DROP TABLE agents;
-            ALTER TABLE agents_next RENAME TO agents;
-            CREATE INDEX IF NOT EXISTS agents_active_recent ON agents(last_active_at DESC,id DESC) WHERE archived_at IS NULL;
-            CREATE INDEX IF NOT EXISTS agents_workspace_active_recent ON agents(workspace_id,last_active_at DESC,id DESC) WHERE archived_at IS NULL;
-          `);
-        })();
-      } finally {
-        db.pragma('foreign_keys = ON');
-      }
-    }
-    // Cross-agent communication replaced the orchestrator profile, whose Agents keep their tools. The
-    // profile column is no longer read or written. Added after the rebuild above, which predates it.
-    if (!agentColumns.some(column => column.name === 'cross_agent')) {
-      db.exec('ALTER TABLE agents ADD COLUMN cross_agent INTEGER NOT NULL DEFAULT 0');
-      db.exec("UPDATE agents SET cross_agent=1 WHERE profile='orchestrator'");
-    }
+    this.migrateAgents(db);
     // Only stamp the initial version: keep existing user_version upgrades intact on restart.
     if (Number(db.pragma('user_version', {simple: true})) < 1) db.pragma('user_version = 1');
-    this.archivedAgents = new Set(
-      (db.prepare('SELECT id FROM agents WHERE archived_at IS NOT NULL').all() as {id: string}[]).map(
-        row => row.id
-      )
+    this.archivedSessions = new Set(
+      (
+        db.prepare('SELECT session_id FROM session_state WHERE archived_at IS NOT NULL').all() as {
+          session_id: string;
+        }[]
+      ).map(row => row.session_id)
     );
+  }
+  /**
+   * Databases from before sessions were keyed by their Pi id kept the state of open sessions in an
+   * `agents` table, which also has each session's Pi id. Its rows are read once by that id (the newest
+   * open row of a session wins) and the table is kept, renamed, as a backup.
+   */
+  private migrateAgents(db: Database.Database) {
+    const columns = new Set(
+      (db.prepare('PRAGMA table_info(agents)').all() as {name: string}[]).map(column => column.name)
+    );
+    if (!columns.size) return;
+    const template = columns.has('template') ? 'template' : 'NULL',
+      crossAgent = columns.has('cross_agent') ? 'cross_agent' : '0';
+    db.transaction(() => {
+      db.exec(`
+        INSERT OR IGNORE INTO session_state(session_id,workspace_id,session_file,session_name,cwd,status,cross_agent,template,created_at,last_active_at,archived_at)
+          SELECT session_id,workspace_id,session_file,session_name,cwd,status,cross_agent,template,created_at,last_active_at,archived_at FROM (
+            SELECT session_id,workspace_id,session_file,session_name,cwd,status,${crossAgent} AS cross_agent,${template} AS template,
+              created_at,last_active_at,archived_at,
+              ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY archived_at IS NULL DESC, last_active_at DESC) AS rank
+            FROM agents
+          ) WHERE rank = 1;
+        ALTER TABLE agents RENAME TO agents_before_sessions;
+      `);
+    })();
   }
   private get database() {
     if (!this.db) throw new Error('Metadata store is not initialized');
@@ -260,15 +266,31 @@ export class MetadataStore {
       )
       .run(workspace.id, workspace.label, workspace.rootPath, asTime(workspace.createdAt));
   }
-  listAgents(): AgentRecord[] {
+  /** Sessions open in pi2web (not archived), most recently active first. */
+  listOpenSessions(): SessionRecord[] {
     return (
       this.database
-        .prepare('SELECT * FROM agents WHERE archived_at IS NULL ORDER BY last_active_at DESC,id DESC')
+        .prepare(
+          'SELECT * FROM session_state WHERE archived_at IS NULL ORDER BY last_active_at DESC,session_id DESC'
+        )
         .all() as any[]
-    ).map(row => ({
-      agentId: row.id,
-      ...(row.workspace_id ? {workspaceId: row.workspace_id} : {}),
+    ).map(row => this.recordOf(row));
+  }
+  /** The saved state of an archived session, so opening it again keeps its settings. */
+  archivedSession(sessionId: string): SessionRecord | undefined {
+    const row = this.database
+      .prepare('SELECT * FROM session_state WHERE session_id=? AND archived_at IS NOT NULL')
+      .get(sessionId);
+    return row ? this.recordOf(row) : undefined;
+  }
+  /** An archived session is open again: its saves count again. */
+  reopenSession(sessionId: string) {
+    this.archivedSessions.delete(sessionId);
+  }
+  private recordOf(row: any): SessionRecord {
+    return {
       sessionId: row.session_id,
+      ...(row.workspace_id ? {workspaceId: row.workspace_id} : {}),
       sessionFile: row.session_file ?? undefined,
       sessionName: row.session_name ?? undefined,
       cwd: row.cwd,
@@ -277,19 +299,18 @@ export class MetadataStore {
       ...(parseTemplate(row.template) ? {template: parseTemplate(row.template)} : {}),
       createdAt: new Date(row.created_at).toISOString(),
       lastActiveAt: new Date(row.last_active_at).toISOString()
-    }));
+    };
   }
-  private writeAgent(record: AgentRecord, archivedAt: number | null) {
+  private writeSession(record: SessionRecord, archivedAt: number | null) {
     this.database
       .prepare(
         // Ordinary state/index writes must not overwrite the conversation's template snapshot.
-        // Only commitAgentTemplate may change it after creation.
-        `INSERT INTO agents(id,workspace_id,session_id,session_file,session_name,cwd,status,cross_agent,template,created_at,last_active_at,archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,session_id=excluded.session_id,session_file=excluded.session_file,session_name=excluded.session_name,cwd=excluded.cwd,status=excluded.status,cross_agent=excluded.cross_agent,last_active_at=excluded.last_active_at,archived_at=excluded.archived_at`
+        // Only commitSessionTemplate may change it after creation.
+        `INSERT INTO session_state(session_id,workspace_id,session_file,session_name,cwd,status,cross_agent,template,created_at,last_active_at,archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET workspace_id=excluded.workspace_id,session_file=excluded.session_file,session_name=excluded.session_name,cwd=excluded.cwd,status=excluded.status,cross_agent=excluded.cross_agent,last_active_at=excluded.last_active_at,archived_at=excluded.archived_at`
       )
       .run(
-        record.agentId,
-        record.workspaceId ?? null,
         record.sessionId,
+        record.workspaceId ?? null,
         record.sessionFile ?? null,
         record.sessionName ?? null,
         record.cwd,
@@ -301,45 +322,45 @@ export class MetadataStore {
         archivedAt
       );
   }
-  saveAgent(record: AgentRecord) {
-    if (this.archivedAgents.has(record.agentId)) return;
-    this.pendingAgents.delete(record.agentId);
-    this.writeAgent(record, null);
+  saveSession(record: SessionRecord) {
+    if (this.archivedSessions.has(record.sessionId)) return;
+    this.pendingSessions.delete(record.sessionId);
+    this.writeSession(record, null);
   }
   /** Commit the validated pre-conversation choice and its session identity together. */
-  commitAgentTemplate(record: AgentRecord) {
+  commitSessionTemplate(record: SessionRecord) {
     this.database.transaction(() => {
       const updated = this.database
-        .prepare('UPDATE agents SET template=? WHERE id=? AND archived_at IS NULL')
-        .run(record.template ? JSON.stringify(record.template) : null, record.agentId);
-      if (!updated.changes) throw Object.assign(new Error('Agent not found'), {code: 'AGENT_NOT_FOUND'});
-      this.writeAgent(record, null);
+        .prepare('UPDATE session_state SET template=? WHERE session_id=? AND archived_at IS NULL')
+        .run(record.template ? JSON.stringify(record.template) : null, record.sessionId);
+      if (!updated.changes) throw Object.assign(new Error('Session not found'), {code: 'SESSION_NOT_FOUND'});
+      this.writeSession(record, null);
     })();
-    this.pendingAgents.delete(record.agentId);
+    this.pendingSessions.delete(record.sessionId);
   }
-  scheduleAgent(record: AgentRecord) {
-    if (this.archivedAgents.has(record.agentId)) return;
-    this.pendingAgents.set(record.agentId, {...record});
+  scheduleSession(record: SessionRecord) {
+    if (this.archivedSessions.has(record.sessionId)) return;
+    this.pendingSessions.set(record.sessionId, {...record});
     if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 1000);
   }
-  archiveAgent(record: AgentRecord) {
-    this.archivedAgents.add(record.agentId);
-    this.pendingAgents.delete(record.agentId);
-    this.writeAgent(record, Date.now());
+  archiveSession(record: SessionRecord) {
+    this.archivedSessions.add(record.sessionId);
+    this.pendingSessions.delete(record.sessionId);
+    this.writeSession(record, Date.now());
   }
   flush() {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
-    if (!this.pendingAgents.size) return;
-    const records = [...this.pendingAgents.values()];
-    this.pendingAgents.clear();
-    this.database.transaction((items: AgentRecord[]) => {
-      for (const item of items) this.writeAgent(item, null);
+    if (!this.pendingSessions.size) return;
+    const records = [...this.pendingSessions.values()];
+    this.pendingSessions.clear();
+    this.database.transaction((items: SessionRecord[]) => {
+      for (const item of items) this.writeSession(item, null);
     })(records);
   }
-  syncSessions(workspaceId: string, cwd: string, sessions: SessionListItem[]) {
+  syncSessionFiles(workspaceId: string, cwd: string, sessions: SessionListItem[]) {
     const db = this.database,
       upsert = db.prepare(
         `INSERT INTO sessions(session_id,session_file,workspace_id,cwd,name,parent_session_path,created_at,last_active_at,message_count,first_message,file_size,file_mtime,archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(session_id) DO UPDATE SET session_file=excluded.session_file,workspace_id=excluded.workspace_id,cwd=excluded.cwd,name=excluded.name,parent_session_path=excluded.parent_session_path,last_active_at=excluded.last_active_at,message_count=excluded.message_count,first_message=excluded.first_message,file_size=excluded.file_size,file_mtime=excluded.file_mtime,archived_at=NULL`
@@ -377,7 +398,7 @@ export class MetadataStore {
         if (!paths.has(row.session_file)) remove.run(row.session_file);
     })();
   }
-  upsertSessionFromAgent(record: AgentRecord, summary: SessionSummary) {
+  upsertSessionFile(record: SessionRecord, summary: SessionSummary) {
     const sessionFile = typeof summary.sessionFile === 'string' ? summary.sessionFile : record.sessionFile;
     if (!sessionFile) return;
     let size = 0,
@@ -410,7 +431,7 @@ export class MetadataStore {
         mtime
       );
   }
-  listSessions(cwd: string, limit?: number, offset = 0) {
+  listSessionFiles(cwd: string, limit?: number, offset = 0) {
     const bounded = limit === undefined ? undefined : Math.min(200, Math.max(1, Math.trunc(limit)));
     const sql = `SELECT session_file AS path,session_id AS id,cwd,name,parent_session_path AS parentSessionPath,created_at,last_active_at,message_count AS messageCount,first_message AS firstMessage FROM sessions WHERE cwd=? AND archived_at IS NULL ORDER BY last_active_at DESC,session_id DESC${bounded === undefined ? '' : ' LIMIT ? OFFSET ?'}`;
     const rows = (
@@ -425,11 +446,24 @@ export class MetadataStore {
       allMessagesText: ''
     }));
   }
-  /** Search indexed sessions across all Workspaces (or narrowed by workspace/cwd/query). */
-  searchSessions(options: {query?: string; workspaceId?: string; cwd?: string; limit?: number} = {}) {
+  /** Search indexed session files across all Workspaces (or narrowed by workspace/cwd/query). */
+  searchSessionFiles(
+    options: {
+      query?: string;
+      workspaceId?: string;
+      cwd?: string;
+      limit?: number;
+      /** Sessions to leave out, such as the open ones, before the limit applies. */
+      excludeIds?: Iterable<string>;
+    } = {}
+  ): SessionFileRow[] {
     const escapeLike = (value: string) => value.replace(/[\\%_]/g, '\\$&');
     const where = ['archived_at IS NULL'],
       params: unknown[] = [];
+    if (options.excludeIds) {
+      where.push('session_id NOT IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify([...options.excludeIds]));
+    }
     if (options.workspaceId) {
       where.push('workspace_id = ?');
       params.push(options.workspaceId);
@@ -449,23 +483,19 @@ export class MetadataStore {
     const limit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? 30) || 30));
     const rows = this.database
       .prepare(
-        `SELECT session_file AS path,session_id AS id,workspace_id AS workspaceId,cwd,name,parent_session_path AS parentSessionPath,created_at,last_active_at,message_count AS messageCount,first_message AS firstMessage FROM sessions WHERE ${where.join(' AND ')} ORDER BY last_active_at DESC,session_id DESC LIMIT ?`
+        `SELECT ${SESSION_FILE_COLUMNS} FROM sessions WHERE ${where.join(' AND ')} ORDER BY last_active_at DESC,session_id DESC LIMIT ?`
       )
       .all(...params, limit) as any[];
-    return rows.map(row => ({
-      id: row.id as string,
-      path: row.path as string,
-      workspaceId: (row.workspaceId ?? undefined) as string | undefined,
-      cwd: row.cwd as string,
-      name: (row.name ?? undefined) as string | undefined,
-      parentSessionPath: (row.parentSessionPath ?? undefined) as string | undefined,
-      created: new Date(row.created_at).toISOString(),
-      modified: new Date(row.last_active_at).toISOString(),
-      messageCount: Number(row.messageCount) || 0,
-      firstMessage: String(row.firstMessage ?? '')
-    }));
+    return rows.map(sessionFileRow);
   }
-  hasSession(cwd: string, sessionFile: string) {
+  /** The indexed file of a session, by Pi session id. */
+  findSessionFile(sessionId: string): SessionFileRow | undefined {
+    const row = this.database
+      .prepare(`SELECT ${SESSION_FILE_COLUMNS} FROM sessions WHERE session_id=? AND archived_at IS NULL`)
+      .get(sessionId);
+    return row ? sessionFileRow(row) : undefined;
+  }
+  hasSessionFile(cwd: string, sessionFile: string) {
     return !!this.database
       .prepare('SELECT 1 FROM sessions WHERE cwd=? AND session_file=? AND archived_at IS NULL')
       .get(cwd, sessionFile);

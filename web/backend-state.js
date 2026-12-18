@@ -18,7 +18,7 @@
       authRequired: true,
       voiceEnabled: false,
       voiceSttEnabled: false,
-      agents: [],
+      sessions: [],
       terminals: [],
       workspaces: [],
       ws: null,
@@ -73,10 +73,10 @@
   }
 
   function migrateLegacySelections(storage) {
-    const selectedAgentId = String(storage.rpAgentId || '');
-    if (selectedAgentId && !selectedAgentId.includes(':')) {
-      const compositeId = resourceKey(LEGACY_BACKEND_ID, selectedAgentId);
-      storage.rpAgentId = compositeId;
+    const selectedSessionKey = String(storage.rpSessionKey || '');
+    if (selectedSessionKey && !selectedSessionKey.includes(':')) {
+      const compositeId = resourceKey(LEGACY_BACKEND_ID, selectedSessionKey);
+      storage.rpSessionKey = compositeId;
     }
     for (const key of ['rpTerminalId', 'rpWorkspaceId']) {
       const value = String(storage[key] || '');
@@ -87,10 +87,10 @@
       if (!Array.isArray(bindings)) return;
       storage.rpSessionKeyboardBindings = JSON.stringify(
         bindings.map(binding => {
-          const agentId = String(binding?.agentId || '');
+          const sessionKey = String(binding?.sessionKey || binding?.agentId || '');
           return {
             ...binding,
-            agentId: agentId.includes(':') ? agentId : resourceKey(LEGACY_BACKEND_ID, agentId)
+            sessionKey: sessionKey.includes(':') ? sessionKey : resourceKey(LEGACY_BACKEND_ID, sessionKey)
           };
         })
       );
@@ -227,7 +227,7 @@
       backend.status = status;
       backend.error = error;
       backend.reconnecting = false;
-      backend.agents = [];
+      backend.sessions = [];
       backend.terminals = [];
       backend.workspaces = [];
     }
@@ -238,14 +238,18 @@
         .flatMap(backend => backend[property]);
     }
 
-    stamp(backend, item, idProperty) {
+    /**
+     * The item as this client keeps it: `remoteId` is its id on its Backend, `keyProperty` (by default
+     * the id property itself) the key that is unique across Backends.
+     */
+    stamp(backend, item, idProperty, keyProperty = idProperty) {
       const remoteId = item[idProperty];
       return {
         ...item,
         backendId: backend.id,
         backendName: backend.name,
         remoteId,
-        [idProperty]: resourceKey(backend.id, remoteId)
+        [keyProperty]: resourceKey(backend.id, remoteId)
       };
     }
   }

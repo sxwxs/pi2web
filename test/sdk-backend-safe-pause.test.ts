@@ -14,7 +14,7 @@ import {
   type ToolDefinition
 } from '@earendil-works/pi-coding-agent';
 import {SdkBackend} from '../src/sdk-backend.js';
-import type {AgentEvent} from '../src/agents.js';
+import type {AgentEvent} from '../src/sessions.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -79,7 +79,7 @@ async function createSession({retryDelayMs = 1, extension}: Options = {}) {
     tools: ['work'],
     customTools: [work]
   });
-  const backend = await SdkBackend.fromSession(session, 'agent-a', dir);
+  const backend = await SdkBackend.fromSession(session, dir);
   cleanups.push(() => backend.dispose());
   const events: AgentEvent[] = [];
   backend.subscribe(event => events.push(event));
@@ -256,6 +256,6 @@ describe('SDK backend safe pause', () => {
 
   it('rejects a pause while idle', async () => {
     const {backend} = await createSession();
-    await expect(backend.requestPause()).rejects.toMatchObject({code: 'AGENT_NOT_RUNNING'});
+    await expect(backend.requestPause()).rejects.toMatchObject({code: 'SESSION_NOT_RUNNING'});
   });
 });

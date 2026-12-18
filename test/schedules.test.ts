@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {Check} from 'typebox/value';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {MailNotifier} from '../src/mail-notifier.js';
 import {computeNextRun, parseCronExpression, parseIntervalMs} from '../src/schedules.js';
 import schema from '../packages/protocol/websocket.schema.json' with {type: 'json'};
@@ -83,17 +83,17 @@ describe('schedule expression parser', () => {
   });
 });
 
-describe('scheduled agents', () => {
-  it('runs a fresh-context agent, archives outputs to runs/ and latest.md, notifies an agent, and archives transient agent', async () => {
+describe('scheduled sessions', () => {
+  it('runs a fresh-context session, archives outputs to runs/ and latest.md, notifies an session, and archives transient session', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'pi2web-sched-'));
     const dataDir = path.join(root, 'data');
     const wsDir = path.join(root, 'ws');
     await mkdir(wsDir, {recursive: true});
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
-    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, opts) => {
-      const backend = new TrackingBackend(id, cwd, sessionFile, opts);
-      backends.set(id, backend);
+    const sessions = new Sessions(workspaces, (cwd, opts) => {
+      const backend = new TrackingBackend(cwd, opts);
+      backends.set(backend.sessionId, backend);
       return backend;
     });
 
@@ -101,7 +101,7 @@ describe('scheduled agents', () => {
       port: 0,
       dataDir,
       workspaces,
-      agents,
+      sessions,
       schedulerTickMs: 60_000
     });
     cleanups.push(async () => {
@@ -123,25 +123,25 @@ describe('scheduled agents', () => {
     };
 
     const workspace = (await call('POST', '/api/v1/workspaces', {label: 'ws', rootPath: wsDir})).data;
-    const plain = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
+    const plain = (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id})).data;
     const orch = (
-      await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true, sessionName: 'HQ'})
+      await call('POST', '/api/v1/sessions', {workspaceId: workspace.id, crossAgent: true, sessionName: 'HQ'})
     ).data;
     const schedule = {
       name: 'Inbox Check',
       scheduleKind: 'interval',
       scheduleExpr: '30m',
       prompt: 'Check inbox for urgent items',
-      notifyMode: 'agent'
+      notifyMode: 'session'
     };
 
-    // Results go only to an agent with cross-agent communication on.
-    const refused = await call('POST', '/api/v1/schedules', {...schedule, notifyAgentId: plain.agentId});
+    // Results go only to an session with cross-agent communication on.
+    const refused = await call('POST', '/api/v1/schedules', {...schedule, notifySessionId: plain.sessionId});
     expect(refused.status).toBe(400);
     expect(refused.error.message).toMatch(/cross-agent communication/);
 
-    // Create a standalone scheduled task notifying that agent.
-    const created = await call('POST', '/api/v1/schedules', {...schedule, notifyAgentId: orch.agentId});
+    // Create a standalone scheduled task notifying that session.
+    const created = await call('POST', '/api/v1/schedules', {...schedule, notifySessionId: orch.sessionId});
     expect(created.status).toBe(201);
     const task = created.data;
     expect(task.historyDir).toContain(task.id);
@@ -152,7 +152,7 @@ describe('scheduled agents', () => {
     expect(runRes.status).toBe(200);
     const run = runRes.data;
 
-    // Wait for completion, archive of output files, archive of transient agent, and notification to the agent.
+    // Wait for completion, archive of output files, archive of transient session, and notification to the session.
     await vi.waitFor(async () => {
       const list = (await call('GET', `/api/v1/schedules/${task.id}/runs`)).data.runs;
       expect(list[0].status).toBe('completed');
@@ -165,13 +165,13 @@ describe('scheduled agents', () => {
     expect(latestText).toContain('Mock response:');
     expect(latestText).toContain('Check inbox for urgent items');
 
-    // Transient agent is archived out of the active sidebar list.
+    // Transient session is archived out of the active sidebar list.
     await vi.waitFor(() => {
-      expect(server.agents.list().some(a => a.agentId === run.agentId)).toBe(false);
+      expect(server.sessions.list().some(a => a.sessionId === run.sessionId)).toBe(false);
     });
 
-    // The agent received the scheduled task result.
-    const orchBackend = backends.get(orch.agentId)!;
+    // The session received the scheduled task result.
+    const orchBackend = backends.get(orch.sessionId)!;
     await vi.waitFor(() => expect(orchBackend.prompts).toHaveLength(1));
     expect(orchBackend.prompts[0]).toContain('[pi2web scheduled task result]');
     expect(orchBackend.prompts[0]).toContain('Inbox Check');
@@ -188,7 +188,7 @@ describe('scheduled agents', () => {
     expect(existsSync(latestPath)).toBe(true);
   });
 
-  it('migrates legacy agents table with NOT NULL workspace_id so workspace-less agents can be saved', async () => {
+  it('migrates legacy agents table with NOT NULL workspace_id so workspace-less sessions can be saved', async () => {
     const Database = (await import('better-sqlite3')).default;
     const {MetadataStore} = await import('../src/metadata-store.js');
     const dir = await mkdtemp(path.join(tmpdir(), 'pi2web-mig-'));
@@ -214,8 +214,7 @@ describe('scheduled agents', () => {
     const store = new MetadataStore(dir);
     store.init();
     try {
-      store.saveAgent({
-        agentId: 'orch-1',
+      store.saveSession({
         sessionId: 'sess-orch',
         sessionName: 'Global',
         cwd: dir,
@@ -224,19 +223,17 @@ describe('scheduled agents', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
         lastActiveAt: '2026-01-02T00:00:00.000Z'
       });
-      const all = store.listAgents();
-      expect(all.map(a => a.agentId)).toEqual(['orch-1', 'a1', 'o1']);
-      expect(all.find(a => a.agentId === 'orch-1')).toMatchObject({crossAgent: true});
-      expect(all.find(a => a.agentId === 'orch-1')?.workspaceId).toBeUndefined();
-      expect(all.find(a => a.agentId === 'a1')).toMatchObject({workspaceId: 'w1', crossAgent: false});
-      // A former orchestrator keeps its tools.
-      expect(all.find(a => a.agentId === 'o1')).toMatchObject({crossAgent: true});
+      const all = store.listOpenSessions();
+      expect(all.map(a => a.sessionId)).toEqual(['sess-orch', 's1', 's2']);
+      expect(all.find(a => a.sessionId === 'sess-orch')).toMatchObject({crossAgent: true});
+      expect(all.find(a => a.sessionId === 'sess-orch')?.workspaceId).toBeUndefined();
+      expect(all.find(a => a.sessionId === 's1')).toMatchObject({workspaceId: 'w1', crossAgent: false});
     } finally {
       store.close();
     }
   });
 
-  it('keeps sending the results of tasks that notified an orchestrator to the same agent', async () => {
+  it('reads the scheduled tasks of an older database as they are', async () => {
     const Database = (await import('better-sqlite3')).default;
     const dataDir = await mkdtemp(path.join(tmpdir(), 'pi2web-sched-mig-'));
     cleanups.push(async () => rm(dataDir, {recursive: true, force: true}));
@@ -252,21 +249,25 @@ describe('scheduled agents', () => {
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       );
       INSERT INTO scheduled_tasks(id,name,enabled,schedule_kind,schedule_expr,prompt,notify_mode,notify_orchestrator_id,created_at,updated_at)
-        VALUES('t1','Report',0,'interval','1h','hi','orchestrator','agent-boss',1000,1000);
+        VALUES('t1','Report',0,'interval','1h','hi','orchestrator','session-boss',1000,1000);
     `);
     legacy.close();
     const server = new RemotePiServer({
       port: 0,
       dataDir,
       workspaces: new WorkspaceStore(),
-      agents: new AgentManager(new WorkspaceStore(), (id, cwd) => new MockBackend(id, cwd)),
+      sessions: new Sessions(new WorkspaceStore(), (cwd, options) => new MockBackend(cwd, options)),
       schedulerTickMs: 60_000
     });
     cleanups.push(async () => server.stop());
     await server.start();
-    expect(server.schedules.listTasks()).toMatchObject([
-      {id: 't1', notifyMode: 'agent', notifyAgentId: 'agent-boss'}
-    ]);
+    // Nothing is migrated: a task that notified an orchestrator notifies no one, and can still be
+    // switched on or off without choosing a new recipient.
+    expect(server.schedules.listTasks()).toMatchObject([{id: 't1', notifyMode: 'none'}]);
+    expect(server.schedules.updateTask('t1', {enabled: true})).toMatchObject({
+      enabled: true,
+      notifyMode: 'none'
+    });
   });
 
   it('aborts timed-out scheduled runs, records timed_out status, alerts WS/mail directly, and supports clearing workspace + stopping mid-run', async () => {
@@ -288,13 +289,13 @@ describe('scheduled agents', () => {
     const workspaces = new WorkspaceStore();
     const backends = new Map<string, TrackingBackend>();
     let holdNext = false;
-    const agents = new AgentManager(workspaces, (id, cwd, sessionFile, opts) => {
-      const backend = new TrackingBackend(id, cwd, sessionFile, opts);
+    const sessions = new Sessions(workspaces, (cwd, opts) => {
+      const backend = new TrackingBackend(cwd, opts);
       if (holdNext) {
         backend.holdNextTurn();
         holdNext = false;
       }
-      backends.set(id, backend);
+      backends.set(backend.sessionId, backend);
       return backend;
     });
 
@@ -302,7 +303,7 @@ describe('scheduled agents', () => {
       port: 0,
       dataDir,
       workspaces,
-      agents,
+      sessions,
       mailNotifier,
       schedulerTickMs: 60_000
     });
@@ -388,7 +389,7 @@ describe('scheduled agents', () => {
     // Deleting a task while it is running must be rejected.
     expect((await call('DELETE', `/api/v1/schedules/${task.id}`)).status).toBe(400);
 
-    await call('DELETE', `/api/v1/agents/${run2.agentId}`);
+    await call('DELETE', `/api/v1/sessions/${run2.sessionId}`);
     await vi.waitFor(async () => {
       const runs = (await call('GET', `/api/v1/schedules/${task.id}/runs`)).data.runs;
       expect(runs[0].id).toBe(run2.id);
@@ -421,8 +422,8 @@ describe('scheduled agents', () => {
       scheduleKind: 'interval',
       scheduleExpr: '10m',
       prompt: 'hi',
-      notifyMode: 'agent',
-      notifyAgentId: 'nonexistent-agent'
+      notifyMode: 'session',
+      notifySessionId: 'nonexistent-session'
     });
     expect(badRecipient.status).toBe(404);
 

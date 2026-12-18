@@ -1,6 +1,6 @@
-import type {AgentEvent} from './agents.js';
+import type {AgentEvent} from './sessions.js';
 
-/** What the Agent's current run is doing right now. Times are server epoch milliseconds. */
+/** What the session's current run is doing right now. Times are server epoch milliseconds. */
 export type ActivityPhase =
   | {kind: 'idle'; since: number}
   /** Request sent, no token received yet. */
@@ -68,7 +68,7 @@ const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(va
 
 /**
  * Server-side state machine over raw Pi events. It is the single source of truth for
- * "what is this Agent doing and since when", so any client can show it at any time,
+ * "what is this session doing and since when", so any client can show it at any time,
  * including after switching sessions, reloading or reconnecting.
  */
 export class ActivityTracker {

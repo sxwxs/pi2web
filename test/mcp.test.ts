@@ -6,21 +6,21 @@ import {listMcpServers, setMcpServerEnabled} from '../src/mcp.js';
 import {ProjectTrustStore} from '@earendil-works/pi-coding-agent';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 
-/** The agent directory holds the global mcp.json; PI_CODING_AGENT_DIR keeps these tests off the real one. */
-const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+/** The session directory holds the global mcp.json; PI_CODING_AGENT_DIR keeps these tests off the real one. */
+const previousSessionDir = process.env.PI_CODING_AGENT_DIR;
 let agentDir = '';
 beforeEach(async () => {
-  agentDir = await mkdtemp(path.join(tmpdir(), 'remote-pi-agentdir-'));
+  agentDir = await mkdtemp(path.join(tmpdir(), 'remote-pi-sessiondir-'));
   process.env.PI_CODING_AGENT_DIR = agentDir;
 });
 let server: RemotePiServer | undefined;
 afterEach(async () => {
   await server?.stop();
   server = undefined;
-  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  if (previousSessionDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousSessionDir;
 });
 
 const globalConfig = {
@@ -151,13 +151,13 @@ describe('MCP server overview', () => {
     expect(() => setMcpServerEnabled(cwd, 'missing', false)).toThrow(/not found/);
   });
 
-  it('serves the overview and toggles over the agent API', async () => {
+  it('serves the overview and toggles over the session API', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'remote-pi-')),
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     await writeFile(path.join(agentDir, 'mcp.json'), JSON.stringify(globalConfig));
     const workspaces = new WorkspaceStore(),
-      agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
-    server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
+      sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
+    server = new RemotePiServer({port: 0, dataDir: dir, workspaces, sessions});
     const {token} = await server.auth.init(),
       address = await server.start(),
       base = `http://127.0.0.1:${address!.port}`;
@@ -165,16 +165,17 @@ describe('MCP server overview', () => {
     const post = (url: string, body = {}) =>
       fetch(base + url, {method: 'POST', headers, body: JSON.stringify(body)});
     const workspace = (await (await post('/api/v1/workspaces', {label: 'x', rootPath: root})).json()).data;
-    const agent = (await (await post('/api/v1/agents', {workspaceId: workspace.id})).json()).data;
-    const listed = (await (await fetch(base + `/api/v1/agents/${agent.agentId}/mcp`, {headers})).json()).data;
+    const session = (await (await post('/api/v1/sessions', {workspaceId: workspace.id})).json()).data;
+    const listed = (await (await fetch(base + `/api/v1/sessions/${session.sessionId}/mcp`, {headers})).json())
+      .data;
     expect(listed.servers.map((server: any) => server.name)).toEqual(['docs', 'files']);
     const updated = (
-      await (await post(`/api/v1/agents/${agent.agentId}/mcp`, {name: 'files', enabled: true})).json()
+      await (await post(`/api/v1/sessions/${session.sessionId}/mcp`, {name: 'files', enabled: true})).json()
     ).data;
     expect(updated.servers.find((server: any) => server.name === 'files').enabled).toBe(true);
-    expect((await post(`/api/v1/agents/${agent.agentId}/mcp`, {name: 'files'})).status).toBe(400);
-    expect((await post(`/api/v1/agents/${agent.agentId}/mcp`, {name: 'nope', enabled: false})).status).toBe(
-      404
-    );
+    expect((await post(`/api/v1/sessions/${session.sessionId}/mcp`, {name: 'files'})).status).toBe(400);
+    expect(
+      (await post(`/api/v1/sessions/${session.sessionId}/mcp`, {name: 'nope', enabled: false})).status
+    ).toBe(404);
   });
 });

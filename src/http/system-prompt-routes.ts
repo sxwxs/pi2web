@@ -1,5 +1,5 @@
 import type http from 'node:http';
-import type {AgentManager} from '../agents.js';
+import type {Sessions} from '../sessions.js';
 import {
   readPiPromptFiles,
   writePiPromptFile,
@@ -11,7 +11,7 @@ import {json} from './utils.js';
 import {STARTER_AGENT_TEMPLATES} from '../cross-agent/templates.js';
 
 export type SystemPromptRouteContext = {
-  agents: AgentManager;
+  sessions: Sessions;
   templates: AgentTemplateStore;
   body(): Promise<any>;
 };
@@ -50,7 +50,7 @@ export async function handleSystemPromptRoutes(
       piDefaultPrompt = u.searchParams.get('source') === 'pi-default',
       crossAgent = u.searchParams.get('crossAgent') === 'true';
     const template = templateId && !piDefaultPrompt ? ctx.templates.snapshot(templateId) : undefined;
-    const preview = await ctx.agents.systemPromptPreview(workspaceId, relativeCwd, {
+    const preview = await ctx.sessions.systemPromptPreview(workspaceId, relativeCwd, {
       template,
       piDefaultPrompt,
       crossAgent

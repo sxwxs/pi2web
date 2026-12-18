@@ -199,11 +199,12 @@ describe('call queue and a text call', () => {
       }),
       speechBackend: () => (voice ? {base: 'http://local', token: ''} : null),
       voice: () => '',
-      agent: (key: string) => (key === 'bk:agent-1' ? {agentId: key, sessionName: '登录页'} : undefined),
-      agentKey: (backendId: string, id: string) => `${backendId}:${id}`,
+      session: (key: string) =>
+        key === 'bk:session-1' ? {sessionKey: key, sessionName: '登录页'} : undefined,
+      keyOf: (backendId: string, id: string) => `${backendId}:${id}`,
       splitKey: (key: string) => ({backendId: key.split(':')[0], remoteId: key.split(':')[1]}),
-      label: (agent: any) => agent.sessionName,
-      openAgent: vi.fn(),
+      label: (session: any) => session.sessionName,
+      openSession: vi.fn(),
       stopDictation: vi.fn(),
       toast: vi.fn(),
       notify: vi.fn()
@@ -211,7 +212,7 @@ describe('call queue and a text call', () => {
     const calls = loaded.api.createAgentCalls(host);
     const queued = {
       id: 'call-1',
-      agentId: 'agent-1',
+      sessionId: 'session-1',
       state: 'queued',
       queuedAt: 1,
       result: {preview: '修好了'}
@@ -230,7 +231,7 @@ describe('call queue and a text call', () => {
     h.calls.handleMessage({
       type: 'call_queue',
       backendId: 'bk',
-      calls: [h.queued, {...h.queued, id: 'call-2', agentId: 'agent-2', sessionName: 'Other'}]
+      calls: [h.queued, {...h.queued, id: 'call-2', sessionId: 'session-2', sessionName: 'Other'}]
     });
     h.calls.handleMessage({
       type: 'call_queue',
@@ -298,7 +299,7 @@ describe('call queue and a text call', () => {
     void h.button('接听').onclick!();
     h.button('挂断').onclick!();
     expect(h.sent.at(-1)).toMatchObject({type: 'call_hangup', callId: 'call-1'});
-    void h.calls.request('bk:agent-1');
+    void h.calls.request('bk:session-1');
     await h.flush();
     h.button('挂断').onclick!();
     expect(h.sent.at(-1).type).toBe('call_hangup');
@@ -310,11 +311,11 @@ describe('call queue and a text call', () => {
     const h = controller();
     const event = (callId: string, value: any) =>
       h.calls.handleMessage({type: 'call_event', backendId: 'bk', callId, event: value});
-    const first = h.calls.request('bk:agent-1');
+    const first = h.calls.request('bk:session-1');
     const firstRequest = h.sent.at(-1).requestId;
     await h.flush();
     h.button('挂断').onclick!();
-    const second = h.calls.request('bk:agent-1');
+    const second = h.calls.request('bk:session-1');
     const secondRequest = h.sent.at(-1).requestId;
     // Late messages of the first call while the second one connects: its end, and its reply.
     event('call-A', {type: 'ended', outcome: 'hangup'});
@@ -366,7 +367,7 @@ describe('call queue and a text call', () => {
     });
     await h.flush();
     expect(h.elements.callPanel.hidden).toBe(true);
-    void h.calls.request('bk:agent-1');
+    void h.calls.request('bk:session-1');
     expect(h.elements.callPanel.all().find(el => el.id === 'callInput')!.value).toBe('');
   });
 
@@ -451,9 +452,9 @@ describe('call queue and a text call', () => {
 
   it('drops the call when its backend disconnects, and refuses a second call', async () => {
     const h = controller();
-    const first = h.calls.request('bk:agent-1');
-    expect(h.sent[0]).toMatchObject({type: 'call_request', agentId: 'agent-1'});
-    await h.calls.request('bk:agent-1');
+    const first = h.calls.request('bk:session-1');
+    expect(h.sent[0]).toMatchObject({type: 'call_request', sessionId: 'session-1'});
+    await h.calls.request('bk:session-1');
     expect(h.host.toast).toHaveBeenCalledWith('已有通话进行中');
     h.reply(h.sent[0].requestId, {callId: 'call-9'});
     await first;

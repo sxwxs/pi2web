@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend} from '../src/agents.js';
+import {Sessions, MockBackend} from '../src/sessions.js';
 import {SottoSttService} from '../src/sotto-stt.js';
 import type {MetadataStore} from '../src/metadata-store.js';
 
@@ -132,9 +132,9 @@ describe('local Sotto STT configuration and proxy', () => {
     await new Promise<void>(resolve => sotto.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${(sotto.address() as any).port}`;
     const workspaces = new WorkspaceStore();
-    const agents = new AgentManager(workspaces, (id, cwd) => new MockBackend(id, cwd));
+    const sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
     const dataDir = await temp('pi2web-sotto-');
-    const server = new RemotePiServer({port: 0, noAuth: true, dataDir, workspaces, agents});
+    const server = new RemotePiServer({port: 0, noAuth: true, dataDir, workspaces, sessions});
     try {
       const address = await server.start();
       const base = `http://127.0.0.1:${address!.port}`;
@@ -167,8 +167,8 @@ describe('local Sotto STT configuration and proxy', () => {
       const workspace = (
         await call('POST', '/api/v1/workspaces', {label: 'x', rootPath: await temp('pi2web-sotto-ws-')})
       ).body.data;
-      const agent = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).body.data;
-      const url = `/api/v1/agents/${agent.agentId}/transcribe`;
+      const session = (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id})).body.data;
+      const url = `/api/v1/sessions/${session.sessionId}/transcribe`;
       expect(
         (
           await fetch(base + url, {

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  // Presentation of the server-maintained Agent activity (see src/activity.ts).
+  // Presentation of the server-maintained session activity (see src/activity.ts).
   // The server reports what is happening and since when; elapsed times tick locally.
   const PHASE_TEXT = {
     waiting_llm: ['⏳', '等待 LLM 响应'],
@@ -35,7 +35,7 @@
     return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
   }
 
-  /** What an Agent is doing, most important first: open dialogs, the run's phase, then user shell commands. */
+  /** What a session is doing, most important first: open dialogs, the run's phase, then user shell commands. */
   function activityParts(activity) {
     if (!activity) return [];
     const parts = (activity.dialogs || []).map(dialog => ({
@@ -121,7 +121,7 @@
       fillChip(node.firstElementChild, part, backendId);
       return node.firstElementChild;
     }
-    /** Show `part` in an existing chip. Only its text and data change, so a chip can follow an Agent. */
+    /** Show `part` in an existing chip. Only its text and data change, so a chip can follow a session. */
     function fillChip(node, part, backendId) {
       const [text, speed, time] = node.children;
       setText(text, `${part.icon} ${part.text}`);
@@ -135,7 +135,7 @@
       } else delete speed.dataset.since;
       setElapsed(time, backendId, part.since);
     }
-    /** The full activity of the selected Agent: every part plus the run's total time. */
+    /** The full activity of the selected session: every part plus the run's total time. */
     function bar(activity, backendId) {
       const nodes = activityParts(activity).map(part => chip(part, backendId));
       if (activity?.run) {
@@ -147,8 +147,8 @@
       return nodes;
     }
     /**
-     * One compact line in an Agent list card: the most important part and how many more there are.
-     * It is filled in place, so the card keeps the same elements however its Agent's activity changes.
+     * One compact line in a session list card: the most important part and how many more there are.
+     * It is filled in place, so the card keeps the same elements however its session's activity changes.
      */
     function updateLine(node, activity, backendId) {
       if (!node.firstElementChild) node.innerHTML = `${CHIP}<span></span>`;
