@@ -534,7 +534,7 @@ class ControlledBackend extends MockBackend {
 }
 
 describe('archiving an Agent', () => {
-  it('ends its call and forgets its unseen result, also when the orchestrator archives it', async () => {
+  it('ends its call and forgets its unseen result, also when another agent archives it', async () => {
     const dir = tempDir('pi2web-calls-archive-');
     await mkdir(path.join(dir, 'w'));
     const workspaces = new WorkspaceStore(),
@@ -563,7 +563,7 @@ describe('archiving an Agent', () => {
     backend.publish({type: 'agent_settled'});
     await waitFor(() => server.calls.views().length === 1);
     await server.calls.answer(server.calls.views()[0].id, 'phone');
-    await server.orchestratorService.controlAgent('orchestrator-1', {
+    await server.crossAgentService.controlAgent('lead-agent-1', {
       agentId: agent.agentId,
       action: 'archive'
     });

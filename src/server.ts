@@ -14,18 +14,18 @@ import {VoiceCorrectionService} from './voice-correction.js';
 import {SessionNamer} from './session-namer.js';
 import {MailNotifier, type MailNotificationSettings} from './mail-notifier.js';
 import {DraftHub} from './drafts.js';
-import {AGENT_TEMPLATES_DIR, CALLS_DIR, ORCHESTRATOR_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
+import {AGENT_TEMPLATES_DIR, CALLS_DIR, SCHEDULES_DIR, defaultDataDir} from './paths.js';
 import {AgentTemplateStore} from './agent-templates.js';
 import {PromptTemplateStore} from './prompt-templates.js';
 import {FollowUpAdvisor, type FollowUpSettings} from './follow-up-advisor.js';
 import {UnseenResults} from './unseen-results.js';
 import {AgentCallService} from './agent-calls/service.js';
 import type {ConversationFactory} from './agent-calls/conversation.js';
-import {OrchestratorHub} from './orchestrator/hub.js';
-import {OrchestratorService} from './orchestrator/service.js';
-import type {OrchestratorToolBridge} from './orchestrator/pi-extension.js';
+import {WatchHub} from './cross-agent/watch-hub.js';
+import {CrossAgentService} from './cross-agent/service.js';
+import type {CrossAgentToolBridge} from './cross-agent/pi-extension.js';
 import {ScheduleManager} from './schedules.js';
-import {handleScheduleAndOrchestratorRoutes} from './http/schedule-routes.js';
+import {handleScheduleAndWatchRoutes} from './http/schedule-routes.js';
 import {SessionManager, VERSION as PI_VERSION} from '@earendil-works/pi-coding-agent';
 import pkg from '../package.json' with {type: 'json'};
 import {
@@ -65,8 +65,8 @@ export type ServerOptions = {
   followUpFetcher?: typeof fetch;
   voiceCorrectionApiKey?: string;
   voiceCorrectionFetcher?: typeof fetch;
-  /** Override orchestrator completion notification debounce (ms). */
-  orchestratorDebounceMs?: number;
+  /** Override the debounce of completion notifications to watching Agents (ms). */
+  watchDebounceMs?: number;
   /** Override scheduler polling tick interval (ms). */
   schedulerTickMs?: number;
   /** Tests replace the Pi session behind Agent calls, and the grace period before one rings. */
@@ -87,10 +87,9 @@ export class RemotePiServer {
   readonly followUp: FollowUpAdvisor;
   readonly unseen = new UnseenResults();
   readonly calls: AgentCallService;
-  orchestratorHub!: OrchestratorHub;
-  orchestratorService!: OrchestratorService;
+  watchHub!: WatchHub;
+  crossAgentService!: CrossAgentService;
   schedules!: ScheduleManager;
-  private readonly orchestratorDir: string;
   private opts: Required<Pick<ServerOptions, 'host' | 'port'>>;
   private readonly noAuth: boolean;
   private readonly allowInsecureNoAuth: boolean;
@@ -112,7 +111,6 @@ export class RemotePiServer {
     this.noAuth = options.noAuth ?? false;
     this.allowInsecureNoAuth = options.allowInsecureNoAuth ?? false;
     this.dataDir = options.dataDir ?? defaultDataDir();
-    this.orchestratorDir = path.join(this.dataDir, ORCHESTRATOR_DIR);
     this.auth = new AuthStore(this.dataDir);
     this.metadata = new MetadataStore(this.dataDir);
     this.sottoStt = new SottoSttService(this.metadata);
@@ -133,20 +131,16 @@ export class RemotePiServer {
     this.mailNotifier = options.mailNotifier;
     this.agents =
       options.agents ??
-      new AgentManager(this.workspaces, (agentId, cwd, sessionFile, profile, backendOptions) =>
-        createSdkBackend(
-          agentId,
-          cwd,
-          sessionFile,
-          profile,
-          profile === 'orchestrator'
-            ? {...backendOptions, orchestratorBridge: this.orchestratorToolBridge()}
-            : backendOptions
-        )
+      new AgentManager(this.workspaces, (agentId, cwd, sessionFile, backendOptions) =>
+        // Every Agent can turn cross-agent communication on, so every session gets the (inactive) tools.
+        createSdkBackend(agentId, cwd, sessionFile, {
+          ...backendOptions,
+          crossAgentBridge: this.crossAgentToolBridge()
+        })
       );
-    this.orchestratorHub = new OrchestratorHub({
+    this.watchHub = new WatchHub({
       agents: this.agents,
-      debounceMs: options.orchestratorDebounceMs,
+      debounceMs: options.watchDebounceMs,
       log: message => console.error(message)
     });
     this.schedules = new ScheduleManager({
@@ -161,14 +155,13 @@ export class RemotePiServer {
       tickMs: options.schedulerTickMs,
       log: message => console.error(message)
     });
-    this.orchestratorService = new OrchestratorService({
+    this.crossAgentService = new CrossAgentService({
       agents: this.agents,
       workspaces: this.workspaces,
       metadata: this.metadata,
       templates: this.templates,
-      orchestratorHub: this.orchestratorHub,
+      watchHub: this.watchHub,
       schedules: this.schedules,
-      orchestratorDir: this.orchestratorDir,
       followUp: this.followUp,
       ensureSessionIndex: (workspace, cwd, force) => this.ensureSessionIndex(workspace, cwd, force),
       indexAgentSession: agentId => this.indexAgentSession(agentId),
@@ -183,7 +176,7 @@ export class RemotePiServer {
       unseen: this.unseen,
       metadata: this.metadata,
       callsDir: path.join(this.dataDir, CALLS_DIR),
-      readSession: input => this.orchestratorService.readSession(input),
+      readSession: input => this.crossAgentService.readSession(input),
       sendToAgent: (agentId, message) => this.sendPrompt(agentId, message),
       createConversation: options.callConversationFactory,
       ringDelayMs: options.callRingDelayMs,
@@ -208,7 +201,7 @@ export class RemotePiServer {
           {
             agents: this.agents,
             drafts: this.drafts,
-            orchestratorHub: this.orchestratorHub,
+            watchHub: this.watchHub,
             schedules: this.schedules,
             voice: this.voice,
             sessionNamer: this.sessionNamer,
@@ -266,7 +259,7 @@ export class RemotePiServer {
       this.agents.list().map(agent => agent.agentId)
     );
     this.calls.init();
-    this.orchestratorHub.start();
+    this.watchHub.start();
     this.schedules.start();
     this.unsubscribeMetadata = this.agents.subscribeAll((agentId, event) => {
       const record = this.agents.get(agentId).record;
@@ -320,9 +313,9 @@ export class RemotePiServer {
       console.error(`Unable to record prompt history: ${(error as Error).message}`);
     }
   }
-  /** Every way an Agent is archived (Web UI, orchestrator, scheduler) ends what refers to it. */
+  /** Every way an Agent is archived (Web UI, another Agent, scheduler) ends what refers to it. */
   private agentRemoved(agentId: string) {
-    this.orchestratorHub.handleAgentRemoved(agentId);
+    this.watchHub.handleAgentRemoved(agentId);
     this.unseen.forget(agentId);
     this.calls.handleAgentRemoved(agentId);
   }
@@ -333,31 +326,31 @@ export class RemotePiServer {
     this.sessionNamer?.recordUserPrompt(agentId, message);
     return (await this.agents.submitCommand(agentId, 'prompt', message)) ?? 'handled';
   }
-  /** In-process bridge for `profile=orchestrator` Agents. Reuses server services directly without HTTP/tokens. */
-  orchestratorToolBridge(): OrchestratorToolBridge {
+  /** In-process bridge behind every Agent's cross-agent tools. Reuses server services directly without HTTP/tokens. */
+  crossAgentToolBridge(): CrossAgentToolBridge {
     return {
-      listWorkspaces: () => this.orchestratorService.listWorkspaces(),
-      listModels: input => this.orchestratorService.listModels(input),
-      listTemplates: () => this.orchestratorService.listTemplates(),
-      listAgents: (callerId, filter) => this.orchestratorService.listAgents(callerId, filter),
-      searchSessions: (callerId, input) => this.orchestratorService.searchSessions(callerId, input),
-      readSession: input => this.orchestratorService.readSession(input),
-      createWorker: (callerId, input) => this.orchestratorService.createWorker(callerId, input),
-      sendMessage: (callerId, input) => this.orchestratorService.sendMessage(callerId, input),
-      watchAgents: (callerId, input) => this.orchestratorService.watchAgents(callerId, input),
-      controlAgent: (callerId, input) => this.orchestratorService.controlAgent(callerId, input),
-      listSchedules: () => this.orchestratorService.listSchedules(),
-      listScheduleRuns: (taskId, limit) => this.orchestratorService.listScheduleRuns(taskId, limit),
-      createSchedule: (callerId, input) => this.orchestratorService.createSchedule(callerId, input),
-      updateSchedule: (callerId, id, patch) => this.orchestratorService.updateSchedule(callerId, id, patch),
-      deleteSchedule: id => this.orchestratorService.deleteSchedule(id),
-      runScheduleNow: id => this.orchestratorService.runScheduleNow(id)
+      listWorkspaces: () => this.crossAgentService.listWorkspaces(),
+      listModels: (callerId, input) => this.crossAgentService.listModels(callerId, input),
+      listTemplates: () => this.crossAgentService.listTemplates(),
+      listAgents: (callerId, filter) => this.crossAgentService.listAgents(callerId, filter),
+      searchSessions: (callerId, input) => this.crossAgentService.searchSessions(callerId, input),
+      readSession: input => this.crossAgentService.readSession(input),
+      createWorker: (callerId, input) => this.crossAgentService.createWorker(callerId, input),
+      sendMessage: (callerId, input) => this.crossAgentService.sendMessage(callerId, input),
+      watchAgents: (callerId, input) => this.crossAgentService.watchAgents(callerId, input),
+      controlAgent: (callerId, input) => this.crossAgentService.controlAgent(callerId, input),
+      listSchedules: () => this.crossAgentService.listSchedules(),
+      listScheduleRuns: (taskId, limit) => this.crossAgentService.listScheduleRuns(taskId, limit),
+      createSchedule: (callerId, input) => this.crossAgentService.createSchedule(callerId, input),
+      updateSchedule: (callerId, id, patch) => this.crossAgentService.updateSchedule(callerId, id, patch),
+      deleteSchedule: id => this.crossAgentService.deleteSchedule(id),
+      runScheduleNow: id => this.crossAgentService.runScheduleNow(id)
     };
   }
   async stop() {
     await this.calls.close();
     await this.schedules.stop();
-    await this.orchestratorHub.stop();
+    await this.watchHub.stop();
     this.unsubscribeMetadata?.();
     this.unsubscribeMetadata = undefined;
     this.voice?.close();
@@ -725,7 +718,6 @@ export class RemotePiServer {
           {
             agents: this.agents,
             templates: this.templates,
-            orchestratorDir: this.orchestratorDir,
             body: () => readJsonBody(req)
           },
           req,
@@ -736,10 +728,10 @@ export class RemotePiServer {
       )
         return;
       if (
-        await handleScheduleAndOrchestratorRoutes(
+        await handleScheduleAndWatchRoutes(
           {
             schedules: this.schedules,
-            orchestratorHub: this.orchestratorHub,
+            watchHub: this.watchHub,
             body: () => readJsonBody(req)
           },
           req,
@@ -754,8 +746,8 @@ export class RemotePiServer {
         templates: this.templates,
         metadata: this.metadata,
         workspaces: this.workspaces,
-        orchestratorDir: this.orchestratorDir,
         onAgentRemoved: (agentId: string) => this.agentRemoved(agentId),
+        onCrossAgentDisabled: (agentId: string) => void this.watchHub.unwatch(agentId),
         voice: this.voice,
         sottoStt: this.sottoStt,
         sessionNamer: this.sessionNamer,

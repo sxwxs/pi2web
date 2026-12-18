@@ -78,7 +78,7 @@
     historyNav: {index: -1, draft: ''},
     // Server-made follow-up advice of each Agent after its last run; see renderAdviceBar.
     advice: new Map(),
-    // Active completion watches owned by each orchestrator Agent; see renderWatchBar.
+    // Active completion watches of each Agent with cross-agent communication on; see renderWatchBar.
     watches: new Map(),
     // Results of finished runs nobody has looked at yet (server-kept, shared by all devices).
     unseen: new Map(),
@@ -173,7 +173,7 @@
   };
   const backendOf = id => backendRegistry.find(id);
   // Must equal the server's PROTOCOL_VERSION (src/ws/agent-socket.ts); test/web-protocol-version.test.ts checks it.
-  const PROTOCOL_VERSION = 2;
+  const PROTOCOL_VERSION = 3;
   const connectedBackends = () => backendRegistry.connected();
   const primaryBackend = () => backendRegistry.primary();
   const hasConnection = () => connectedBackends().length > 0;
@@ -1400,10 +1400,9 @@
   }
   function agentLabel(agent) {
     if (agentName(agent)) return agentName(agent);
-    return agent.profile === 'orchestrator' ? '顶层总控 Agent' : agent.cwd || agent.agentId;
+    return agent.cwd || agent.agentId;
   }
   function agentSubtitle(agent) {
-    if (agent.profile === 'orchestrator') return '总控 · 不绑定项目目录';
     return agentName(agent) ? agent.cwd : agent.agentId;
   }
   function updateKeyboardUi(connection) {
@@ -1527,7 +1526,7 @@
   let listCards = new Map();
   const listKey = (kind, id) => `${kind}:${id}`;
   const AGENT_CARD =
-    '<div class="agent-top"><span class="orchestrator-tag" hidden>总控</span><span class="unseen-mark" hidden title="有新结果未查看">●</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
+    '<div class="agent-top"><span class="cross-agent-tag" hidden title="已开启跨 Agent 通信：可查看、创建并调度其他 Agent">跨 Agent</span><span class="unseen-mark" hidden title="有新结果未查看">●</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
   const TERMINAL_CARD =
     '<div class="agent-top"><span class="terminal-kind">&gt;_</span><b></b><span class="state-badge"></span><span class="backend-tag" hidden></span></div><small></small>';
   function createListCard(kind, id) {
@@ -1544,7 +1543,7 @@
       item: null,
       status: '',
       activity: null,
-      orchestrator: part('.orchestrator-tag'),
+      crossAgent: part('.cross-agent-tag'),
       name: part('b'),
       badge: part('.state-badge'),
       subtitle: part('small'),
@@ -1588,9 +1587,7 @@
     setProp(card.backend, 'textContent', item.backendName || '');
     setProp(card.backend, 'title', `来自 backend ${item.backendName}`);
     if (!isAgent) return;
-    const isOrchestrator = item.profile === 'orchestrator';
-    card.el.classList.toggle('orchestrator', isOrchestrator);
-    if (card.orchestrator) setProp(card.orchestrator, 'hidden', !isOrchestrator);
+    if (card.crossAgent) setProp(card.crossAgent, 'hidden', !item.crossAgent);
     const unseen = state.unseen.has(item.agentId);
     card.el.classList.toggle('unseen', unseen);
     setProp(card.unseen, 'hidden', !unseen);
@@ -2036,7 +2033,8 @@
    * load is asynchronous, so waiting for it would let a slow tree restore the older selection.
    */
   async function syncWorkspaceForSelection(item) {
-    if (item.profile === 'orchestrator') return;
+    // An Agent outside every Workspace (a standalone scheduled run) has no tree to show.
+    if (item.agentId && !item.workspaceId) return;
     const backend = backendOf(item.backendId);
     if (!backend || backend.status !== 'connected') return;
     if (ownsPath(state.workspace, item)) return;
@@ -3640,7 +3638,7 @@
       setUnseen(message.agentId, message.result || null);
       return;
     }
-    if (message.type === 'orchestrator_watches') {
+    if (message.type === 'agent_watches') {
       setAgentWatches(message.agentId, message.watches || []);
       return;
     }
@@ -3655,6 +3653,8 @@
       setUnseen(message.agentId, null);
       sessionKeyboard.updateAgent({...message.state, agentId: message.agentId});
       setAgentStatus(message.agentId, message.state.status);
+      // The switch may have changed on another device while this socket was disconnected.
+      setAgentCrossAgent(message.agentId, message.state.crossAgent === true);
       setAgentQueue(message.agentId, message.state.activity?.queue);
       setAgentActivity(message.agentId, message.state.activity);
       restoreExtensionRequests(message.agentId, message.state.activity);
@@ -3688,6 +3688,10 @@
     }
     if (ev.type === 'activity_changed') {
       setAgentActivity(message.agentId, ev.activity);
+      return;
+    }
+    if (ev.type === 'cross_agent_changed') {
+      setAgentCrossAgent(message.agentId, ev.enabled === true);
       return;
     }
     if (ev.type === 'safe_pause') {
@@ -4371,7 +4375,9 @@
     $('menuForkAgent').hidden = kind !== 'agent';
     $('menuForkLatest').hidden = kind !== 'agent';
     $('menuCallAgent').hidden = kind !== 'agent';
-    const noDirectory = kind === 'agent' && item.profile === 'orchestrator';
+    const noDirectory = kind === 'agent' && !item.workspaceId;
+    $('menuCrossAgent').hidden = kind !== 'agent';
+    $('menuCrossAgent').textContent = item.crossAgent ? '关闭跨 Agent 通信' : '开启跨 Agent 通信';
     $('menuNewAgentHere').hidden = noDirectory;
     $('menuNewTerminalHere').hidden = noDirectory;
     archive.hidden = kind !== 'agent';
@@ -4520,7 +4526,7 @@
     bar.hidden = false;
   }
 
-  /** Pick which connected Backend to use for backend-scoped features (orchestrator, schedules). */
+  /** Pick which connected Backend to use for backend-scoped features (scheduled tasks). */
   function targetBackend() {
     if (state.backendFilter) {
       const filtered = backendOf(state.backendFilter);
@@ -4538,104 +4544,30 @@
     return primaryBackend();
   }
 
-  async function openOrCreateOrchestrator() {
-    if (!requireConnection()) return;
-    const backend = targetBackend();
-    if (!backend) return toast('没有已连接的 Backend');
-    const existing = state.agents
-      .filter(a => a.profile === 'orchestrator' && a.backendId === backend.id)
-      .sort((a, b) => recentTime(b.lastActiveAt, b.createdAt) - recentTime(a.lastActiveAt, a.createdAt));
-    if (existing.length) {
-      await selectAgent(existing[0]);
-      return;
-    }
-    await createOrchestratorAgent(backend);
-  }
-
-  async function createOrchestratorAgent(backend = targetBackend()) {
-    if (!requireConnection()) return;
-    if (!backend) return toast('没有已连接的 Backend');
-    let templates = [],
-      modelCatalog;
+  /**
+   * Cross-agent communication: the Agent sees the pi2web_* tools. It can change at any time; a running
+   * turn gets the tools from its next model request. The list follows the backend's cross_agent_changed,
+   * also for a change made here: a late response must not undo a newer change from another device.
+   */
+  async function toggleCrossAgent(agent) {
+    const enabled = !agent.crossAgent;
     try {
-      const [tplData, catalog] = await Promise.all([
-        requestBackend(backend.id, '/api/v1/agent-templates?includeBuiltIn=true').catch(() => ({
-          templates: [],
-          builtIn: []
-        })),
-        requestBackend(backend.id, '/api/v1/agents/models?profile=orchestrator').catch(() => null)
-      ]);
-      const custom = tplData.templates || [];
-      const customIds = new Set(custom.map(item => item.id));
-      const builtIn = (tplData.builtIn || []).filter(item => !customIds.has(item.id));
-      templates = [...builtIn, ...custom];
-      modelCatalog = catalog;
+      await postAgent(agent.agentId, '/cross-agent', {enabled});
     } catch (error) {
       return toast(error.message);
     }
-    const result = await modal(
-      `新建顶层总控 Agent${connectedBackends().length > 1 ? ` · ${backend.name || backend.id}` : ''}`,
-      body => {
-        body.append(
-          el('p', {
-            className: 'muted',
-            textContent:
-              '不绑定特定项目目录，拥有全部 Pi2Web 管理工具（列/搜/读 Session、创建并调度 code agent、接收完成通知、管理定时任务）及内置调研工具。'
-          })
-        );
-        const nameInput = field(body, '名称（可选）', '');
-        nameInput.placeholder = '例如：总控 / 多模型 Review';
-        const modelLabel = document.createElement('label');
-        modelLabel.textContent = '模型';
-        const modelSelect = document.createElement('select');
-        const fallback = document.createElement('option');
-        fallback.value = '';
-        fallback.textContent = 'Pi 默认模型';
-        modelSelect.append(fallback);
-        for (const model of modelCatalog?.models || []) {
-          const option = document.createElement('option');
-          option.value = JSON.stringify([model.provider, model.id]);
-          option.textContent = `${model.provider} / ${model.name || model.id}`;
-          modelSelect.append(option);
-        }
-        if (modelCatalog?.model) {
-          const current = JSON.stringify([modelCatalog.model.provider, modelCatalog.model.id]);
-          if ([...modelSelect.options].some(option => option.value === current)) modelSelect.value = current;
-        }
-        modelLabel.append(modelSelect);
-        body.append(modelLabel);
-        const t = templateSelect(body, templates);
-        const preview = promptPreviewBox(body, () => ({
-          backendId: backend.id,
-          profile: 'orchestrator',
-          templateId: t.value
-        }));
-        t.onchange = () => preview.reset();
-        return () => ({
-          sessionName: nameInput.value.trim() || undefined,
-          templateId: t.value || undefined,
-          model: modelSelect.value ? JSON.parse(modelSelect.value) : null
-        });
-      },
-      '创建总控',
-      {focusOk: true}
+    const running = ['starting', 'streaming', 'waiting_for_user'].includes(agent.status);
+    toast(
+      enabled
+        ? `已开启跨 Agent 通信${running ? '，从下一次模型请求起可用' : ''}`
+        : '已关闭跨 Agent 通信，它等待中的完成通知已取消'
     );
-    if (!result) return;
-    try {
-      const created = await postBackend(backend.id, '/api/v1/agents', {
-        profile: 'orchestrator',
-        ...(result.sessionName ? {sessionName: result.sessionName} : {}),
-        ...(result.templateId ? {templateId: result.templateId} : {}),
-        ...(result.model ? {model: {provider: result.model[0], modelId: result.model[1]}} : {})
-      });
-      const agent = stampNewItem(backend.id, created);
-      const binding = autoBindNewSession(agent);
-      await refreshAgents();
-      await selectAgent(agent);
-      if (binding) toast(`新 Session 已自动绑定到按键 ${binding.slot + 1}`);
-    } catch (error) {
-      toast(error.message);
-    }
+  }
+  function setAgentCrossAgent(agentId, enabled) {
+    const agent = state.agents.find(item => item.agentId === agentId);
+    if (agent) agent.crossAgent = enabled;
+    if (state.agent?.agentId === agentId) state.agent.crossAgent = enabled;
+    renderListItem('agent', agentId);
   }
 
   function handleScheduleEvent(event, backendId) {
@@ -4713,9 +4645,8 @@
 
     const editTaskModal = async (existing = null) => {
       const workspaces = backend.workspaces || [];
-      const orchestrators = state.agents.filter(
-        a => a.profile === 'orchestrator' && a.backendId === backend.id
-      );
+      // Results are pushed only to Agents with cross-agent communication on (the backend checks it too).
+      const recipients = state.agents.filter(a => a.crossAgent && a.backendId === backend.id);
       const result = await modal(
         existing ? `编辑定时任务 · ${existing.name}` : '新建定时任务',
         body => {
@@ -4750,25 +4681,23 @@
           const notifyLabel = el('label', {textContent: '完成后通知（超时中止时会强制邮件/页面告警）'});
           const notifyMode = el('select');
           notifyMode.innerHTML =
-            '<option value="none">不主动通知（仅归档到历史目录）</option><option value="mail">发送邮件（需配置 MailDispatch）</option><option value="orchestrator">推送给顶层总控 Agent</option>';
+            '<option value="none">不主动通知（仅归档到历史目录）</option><option value="mail">发送邮件（需配置 MailDispatch）</option><option value="agent">推送给 Agent（需开启跨 Agent 通信）</option>';
           notifyMode.value = existing?.notifyMode || 'none';
           notifyLabel.append(notifyMode);
           body.append(notifyLabel);
-          const orchLabel = el('label', {textContent: '接收通知的总控 Agent'});
-          const orchSelect = el('select');
-          orchSelect.innerHTML =
-            '<option value="">请选择总控 Agent</option>' +
-            orchestrators
-              .map(a => `<option value="${esc(a.remoteId)}">${esc(agentLabel(a))}</option>`)
-              .join('');
-          orchSelect.value = existing?.notifyOrchestratorId || orchestrators[0]?.remoteId || '';
-          orchLabel.append(orchSelect);
-          body.append(orchLabel);
-          const syncOrchVisibility = () => {
-            orchLabel.hidden = notifyMode.value !== 'orchestrator';
+          const recipientLabel = el('label', {textContent: '接收通知的 Agent（已开启跨 Agent 通信的）'});
+          const recipientSelect = el('select');
+          recipientSelect.innerHTML =
+            '<option value="">请选择 Agent</option>' +
+            recipients.map(a => `<option value="${esc(a.remoteId)}">${esc(agentLabel(a))}</option>`).join('');
+          recipientSelect.value = existing?.notifyAgentId || recipients[0]?.remoteId || '';
+          recipientLabel.append(recipientSelect);
+          body.append(recipientLabel);
+          const syncRecipientVisibility = () => {
+            recipientLabel.hidden = notifyMode.value !== 'agent';
           };
-          notifyMode.onchange = syncOrchVisibility;
-          syncOrchVisibility();
+          notifyMode.onchange = syncRecipientVisibility;
+          syncRecipientVisibility();
           const promptArea = el('textarea', {
             className: 'prompt-editor',
             value: existing?.prompt || '',
@@ -4791,7 +4720,7 @@
               relativeCwd: wsSelect.value ? relCwd.value.trim() || '.' : '',
               timeoutSeconds: Number.isFinite(parsedTimeout) && parsedTimeout >= 0 ? parsedTimeout : 1800,
               notifyMode: notifyMode.value,
-              notifyOrchestratorId: notifyMode.value === 'orchestrator' ? orchSelect.value || '' : '',
+              notifyAgentId: notifyMode.value === 'agent' ? recipientSelect.value || '' : '',
               prompt: promptArea.value.trim(),
               enabled: enabled.checked
             };
@@ -4827,7 +4756,7 @@
             el('p', {
               className: 'muted',
               textContent:
-                '每次触发都会以全新空上下文执行固定 Prompt，并将结果自动归档到该任务的专属历史目录（runs/ 与 latest.md），不占用主侧栏。也可以直接用自然语言让「总控 Agent」帮你创建和管理。'
+                '每次触发都会以全新空上下文执行固定 Prompt，并将结果自动归档到该任务的专属历史目录（runs/ 与 latest.md），不占用主侧栏。也可以用自然语言让开启了跨 Agent 通信的 Agent 帮你创建和管理。'
             })
           );
           const toolbar = el('div', {className: 'config-actions', style: 'margin-bottom:10px'});
@@ -4990,8 +4919,8 @@
     try {
       [templates, modelCatalog] = await Promise.all([
         // Older backends have no templates endpoint; they simply offer Pi's default prompt.
-        requestBackend(workspace.backendId, '/api/v1/agent-templates')
-          .then(data => data.templates || [])
+        requestBackend(workspace.backendId, '/api/v1/agent-templates?includeBuiltIn=true')
+          .then(templateChoices)
           .catch(() => []),
         requestBackend(
           workspace.backendId,
@@ -5070,6 +4999,15 @@
             }
           }
         });
+        const crossAgentRow = el('label', {className: 'toggle-row'});
+        const crossAgent = el('input', {type: 'checkbox'});
+        crossAgentRow.append(
+          crossAgent,
+          document.createTextNode(
+            '开启跨 Agent 通信（可查看、创建并调度其他 Agent，管理定时任务；之后也可在右键菜单中切换）'
+          )
+        );
+        body.append(crossAgentRow);
         const t = templateSelect(body, templates);
         const preferred = globalThis.localStorage?.getItem(preferenceKey);
         if (preferred && [...t.options].some(option => option.value === preferred)) t.value = preferred;
@@ -5081,14 +5019,17 @@
           backendId: workspace.backendId,
           workspaceId: workspace.id,
           relativeCwd: c.value.trim() || '.',
-          templateId: t.value
+          templateId: t.value,
+          crossAgent: crossAgent.checked
         }));
         c.addEventListener('input', () => preview.reset());
         t.onchange = () => preview.reset();
+        crossAgent.onchange = () => preview.reset();
         return () => ({
           cwd: c.value.trim() || '.',
           templateId: t.value || undefined,
-          model: modelSelect.value ? JSON.parse(modelSelect.value) : null
+          model: modelSelect.value ? JSON.parse(modelSelect.value) : null,
+          crossAgent: crossAgent.checked
         });
       },
       '创建',
@@ -5100,6 +5041,7 @@
         workspaceId: workspace.id,
         relativeCwd: result.cwd,
         templateId: result.templateId,
+        ...(result.crossAgent ? {crossAgent: true} : {}),
         ...(result.model ? {model: {provider: result.model[0], modelId: result.model[1]}} : {})
       });
       localStorage.setItem(preferenceKey, result.templateId || '');
@@ -5129,6 +5071,12 @@
   function openTerminalBeside(item) {
     const location = resolveItemLocation(item);
     return location ? openTerminal(location.cwd, location.workspace) : undefined;
+  }
+  /** The templates to choose from: the backend's own, and the built-in ones it does not override. */
+  function templateChoices(catalog) {
+    const custom = catalog.templates || [],
+      customIds = new Set(custom.map(item => item.id));
+    return [...(catalog.builtIn || []).filter(item => !customIds.has(item.id)), ...custom];
   }
   const templateModeText = mode => (mode === 'replace' ? '替换 Pi 基础 Prompt' : '追加到 Pi Prompt 之后');
   /** Template picker for the create-Agent dialog. The choice is copied onto the Agent and cannot change later. */
@@ -5181,22 +5129,19 @@
     let loaded = false,
       request = 0;
     const load = async () => {
-      const {backendId, workspaceId, relativeCwd, templateId, source, profile} = target(),
+      const {backendId, workspaceId, relativeCwd, templateId, source, crossAgent} = target(),
         current = ++request;
       pre.textContent = '';
-      if (!workspaceId && profile !== 'orchestrator') {
+      if (!workspaceId) {
         meta.textContent = '需要先选择该 Backend 上的 Workspace 才能预览（Prompt 与工作目录有关）。';
         return;
       }
       meta.textContent = '正在生成…';
       try {
-        const query = new URLSearchParams(
-          profile === 'orchestrator'
-            ? {profile: 'orchestrator'}
-            : {workspaceId, relativeCwd: relativeCwd || '.'}
-        );
+        const query = new URLSearchParams({workspaceId, relativeCwd: relativeCwd || '.'});
         if (templateId) query.set('templateId', templateId);
         if (source) query.set('source', source);
+        if (crossAgent) query.set('crossAgent', 'true');
         const data = await requestBackend(backendId, `/api/v1/system-prompt/preview?${query}`);
         if (current !== request) return;
         meta.textContent = promptSourcesText(data);
@@ -5255,19 +5200,11 @@
     if (!agent) return toast('请先选择 Agent');
     const [session, catalog] = await Promise.all([
       requestAgent(agent.agentId, '/session'),
-      requestBackend(
-        agent.backendId,
-        `/api/v1/agent-templates${agent.profile === 'orchestrator' ? '?includeBuiltIn=true' : ''}`
-      )
+      requestBackend(agent.backendId, '/api/v1/agent-templates?includeBuiltIn=true')
     ]);
-    if (
-      (agent.profile !== 'default' && agent.profile !== 'orchestrator') ||
-      session.entries?.some(entry => entry.type === 'message')
-    )
+    if (session.entries?.some(entry => entry.type === 'message'))
       return toast('会话开始后不能切换 System Prompt，请新建会话');
-    const custom = catalog.templates || [];
-    const customIds = new Set(custom.map(item => item.id));
-    const available = [...(catalog.builtIn || []).filter(item => !customIds.has(item.id)), ...custom];
+    const available = templateChoices(catalog);
     const choice = await modal(
       '切换 System Prompt（仅首次对话前）',
       body => {
@@ -6016,6 +5953,11 @@
     $('agentContextMenu').hidden = true;
     if (agent) void agentCalls.request(agent.agentId);
   };
+  $('menuCrossAgent').onclick = () => {
+    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
+    $('agentContextMenu').hidden = true;
+    if (agent) void toggleCrossAgent(agent);
+  };
   $('markAllSeen').onclick = event => {
     // The button sits in the panel's summary: do not also fold the panel.
     event.preventDefault();
@@ -6101,9 +6043,7 @@
     if (!$('contextMenu').contains(e.target)) $('contextMenu').hidden = true;
     if (!$('agentContextMenu').contains(e.target)) $('agentContextMenu').hidden = true;
   });
-  $('openOrchestrator').onclick = () => void openOrCreateOrchestrator();
   $('openSchedules').onclick = () => void openSchedulesManager();
-  $('newOrchestrator').onclick = () => void createOrchestratorAgent();
   $('newAgent').onclick = () => createAgent();
   $('newTerminal').onclick = () => openTerminal(state.treePath || '.');
   $('abort').onclick = () => {

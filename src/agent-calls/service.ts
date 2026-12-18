@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3';
 import type {AgentManager} from '../agents.js';
 import type {MetadataStore} from '../metadata-store.js';
 import type {UnseenResult, UnseenResults} from '../unseen-results.js';
-import type {ReadSessionInput} from '../orchestrator/service.js';
+import type {ReadSessionInput} from '../cross-agent/service.js';
 import {buildCallBriefing} from './briefing.js';
 import {
   createPiCallConversation,

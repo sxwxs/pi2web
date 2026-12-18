@@ -1,5 +1,5 @@
 openapi: 3.1.0
-info: {title: Remote Pi API, version: 2.0.0}
+info: {title: Remote Pi API, version: 3.0.0}
 servers: [{url: /api/v1}]
 security: [{bearerAuth: []}]
 paths:
@@ -20,7 +20,9 @@ paths:
     get: {operationId: listSessions, parameters: [{name: workspaceId, in: query, required: true, schema: {type: string}}, {name: path, in: query, schema: {type: string}}], responses: {'200': {$ref: '#/components/responses/Success'}}}
   /agents:
     get: {operationId: listAgents, responses: {'200': {$ref: '#/components/responses/Success'}}}
-    post: {operationId: createAgent, requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'201': {$ref: '#/components/responses/Success'}}}
+    post: {operationId: createAgent, description: 'Body {workspaceId, relativeCwd?, sessionFile?, templateId?, model?, sessionName?, crossAgent?: boolean}. crossAgent (default false) turns cross-agent communication on from the start, see POST /agents/{id}/cross-agent. Agent records carry crossAgent.', requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'201': {$ref: '#/components/responses/Success'}}}
+  /agents/{id}/cross-agent:
+    post: {operationId: setAgentCrossAgent, description: 'Body {enabled: boolean}. Cross-agent communication: whether the model of this Agent is offered the pi2web_* tools (list, read and search sessions; create, message, watch and control other Agents; manage scheduled tasks). Allowed at any time, also during a run: Pi declares the change to the model before its next request. An unloaded Agent gets it when it loads. Turning it off cancels the completion watches of the Agent. Agents with it on cannot message, control or watch each other, and the Agents they create have it off. Every client receives a cross_agent_changed {enabled} event. Data {crossAgent}.', parameters: [{$ref: '#/components/parameters/Id'}], requestBody: {$ref: '#/components/requestBodies/Json'}, responses: {'200': {$ref: '#/components/responses/Success'}}}
   /agents/{id}/timeline:
     get: {operationId: agentTimeline, description: 'Older history as display items (see timelineItem in websocket.schema.json): about `limit` items before item `before`, never splitting a tool call from its result. Data {sessionId, items, total, start, hasMore}. Viewers get the newest page from the WebSocket focus snapshot. 404 when `before` is not on the current branch.', parameters: [{$ref: '#/components/parameters/Id'}, {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}, {name: before, in: query, schema: {type: string}}], responses: {'200': {$ref: '#/components/responses/Success'}}}
   /agents/{id}/voice-correction-context:

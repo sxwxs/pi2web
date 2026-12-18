@@ -8,12 +8,11 @@ import {
 } from '../agent-templates.js';
 import {json} from './utils.js';
 
-import {STARTER_AGENT_TEMPLATES} from '../orchestrator/templates.js';
+import {STARTER_AGENT_TEMPLATES} from '../cross-agent/templates.js';
 
 export type SystemPromptRouteContext = {
   agents: AgentManager;
   templates: AgentTemplateStore;
-  orchestratorDir?: string;
   body(): Promise<any>;
 };
 
@@ -45,19 +44,17 @@ export async function handleSystemPromptRoutes(
     }
   }
   if (req.method === 'GET' && u.pathname === '/api/v1/system-prompt/preview') {
-    const profile = u.searchParams.get('profile') ?? '',
-      workspaceId = u.searchParams.get('workspaceId') ?? '',
+    const workspaceId = u.searchParams.get('workspaceId') ?? '',
       relativeCwd = u.searchParams.get('relativeCwd') ?? '.',
       templateId = u.searchParams.get('templateId') || '',
-      piDefaultPrompt = u.searchParams.get('source') === 'pi-default';
+      piDefaultPrompt = u.searchParams.get('source') === 'pi-default',
+      crossAgent = u.searchParams.get('crossAgent') === 'true';
     const template = templateId && !piDefaultPrompt ? ctx.templates.snapshot(templateId) : undefined;
-    const preview =
-      profile === 'orchestrator' && ctx.orchestratorDir
-        ? await ctx.agents.systemPromptPreviewAt(ctx.orchestratorDir, 'orchestrator', {
-            template,
-            piDefaultPrompt
-          })
-        : await ctx.agents.systemPromptPreview(workspaceId, relativeCwd, {template, piDefaultPrompt});
+    const preview = await ctx.agents.systemPromptPreview(workspaceId, relativeCwd, {
+      template,
+      piDefaultPrompt,
+      crossAgent
+    });
     return send(200, {
       data: {
         ...preview,

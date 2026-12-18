@@ -78,6 +78,7 @@ function setup() {
   const renderAgentList = vi.fn();
   const setAgentActivity = vi.fn(),
     setAgentStatus = vi.fn(),
+    setAgentCrossAgent = vi.fn(),
     selectAgent = vi.fn(async () => {}),
     navigateMobile = vi.fn();
   const api = runInNewContext(
@@ -107,6 +108,7 @@ function setup() {
       navigateMobile,
       setAgentStatus,
       setAgentActivity,
+      setAgentCrossAgent,
       setAgentWatches: vi.fn(),
       handleScheduleEvent: vi.fn(),
       discardStreams: vi.fn(),
@@ -129,6 +131,7 @@ function setup() {
     onKey: api.onKey,
     setAgentStatus,
     setAgentActivity,
+    setAgentCrossAgent,
     renderAgentList,
     sessionKeyboard,
     selectAgent,
@@ -243,6 +246,15 @@ describe('extension dialog recovery', () => {
     });
     expect(ui.setAgentActivity).toHaveBeenLastCalledWith('agent-a', activity);
     expect(ui.addCard).not.toHaveBeenCalled();
+  });
+
+  it('restores the cross-agent switch from a state baseline, e.g. after a reconnect', () => {
+    const ui = setup();
+    const state = baseline([]);
+    ui.handleAgentEvent(state);
+    expect(ui.setAgentCrossAgent).toHaveBeenLastCalledWith('agent-a', false);
+    ui.handleAgentEvent({...state, state: {...state.state, crossAgent: true}});
+    expect(ui.setAgentCrossAgent).toHaveBeenLastCalledWith('agent-a', true);
   });
 
   it('applies the status sent with every event', () => {

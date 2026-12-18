@@ -22,6 +22,7 @@ const agent = (id: string, workspaceId: string, lastActiveAt: string): AgentReco
   sessionId: `session-${id}`,
   cwd: tmpdir(),
   status: 'unloaded',
+  crossAgent: false,
   createdAt: '2026-01-01T00:00:00.000Z',
   lastActiveAt
 });
@@ -152,7 +153,7 @@ describe('SQLite metadata store', () => {
     expect(store.hasSession(dir, first)).toBe(true);
   });
 
-  it('loads legacy collab agent profiles as default after reopening', async () => {
+  it('gives former orchestrators cross-agent communication once, when the column is added', async () => {
     const {dir, store} = await open(),
       workspace = {
         id: 'workspace-1',
@@ -162,13 +163,29 @@ describe('SQLite metadata store', () => {
       };
     store.saveWorkspace(workspace);
     store.saveAgent(agent('legacy', workspace.id, '2026-01-02T00:00:00.000Z'));
+    store.saveAgent(agent('boss', workspace.id, '2026-01-03T00:00:00.000Z'));
+    // A database from before cross-agent communication: only the profile said what an Agent was.
     store.connection.prepare("UPDATE agents SET profile='collab' WHERE id=?").run('legacy');
+    store.connection.prepare("UPDATE agents SET profile='orchestrator' WHERE id=?").run('boss');
+    store.connection.exec('ALTER TABLE agents DROP COLUMN cross_agent');
     store.close();
     stores.splice(stores.indexOf(store), 1);
 
-    const reopened = new MetadataStore(dir);
-    reopened.init();
-    stores.push(reopened);
-    expect(reopened.listAgents()).toMatchObject([{agentId: 'legacy', profile: 'default'}]);
+    const reopen = () => {
+      const reopened = new MetadataStore(dir);
+      reopened.init();
+      stores.push(reopened);
+      return reopened;
+    };
+    const upgraded = reopen();
+    expect(upgraded.listAgents()).toMatchObject([
+      {agentId: 'boss', crossAgent: true},
+      {agentId: 'legacy', crossAgent: false}
+    ]);
+    // Turned off later, it stays off: the profile is not read again.
+    upgraded.saveAgent({...upgraded.listAgents()[0], crossAgent: false});
+    upgraded.close();
+    stores.splice(stores.indexOf(upgraded), 1);
+    expect(reopen().listAgents()[0]).toMatchObject({agentId: 'boss', crossAgent: false});
   });
 });

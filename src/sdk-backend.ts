@@ -3,35 +3,37 @@ import {
   DefaultResourceLoader,
   getAgentDir,
   SessionManager,
+  SettingsManager,
   type AgentSession,
   type ExtensionUIContext
 } from '@earendil-works/pi-coding-agent';
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
-import type {
-  AgentBackend,
-  AgentEvent,
-  AgentProfile,
-  AgentQueue,
-  AgentState,
-  QueuedInputDisposition
-} from './agents.js';
+import type {AgentBackend, AgentEvent, AgentQueue, AgentState, QueuedInputDisposition} from './agents.js';
 import type {AgentTemplateSnapshot} from './agent-templates.js';
 import type {TimelineSource} from './agent-feed.js';
 import type {TimelineEntry} from './timeline.js';
 import {PERFORMANCE_ENTRY, SessionPerformanceTracker} from './session-performance.js';
 import {SafePause} from './safe-pause.js';
 
-import {createOrchestratorExtension, type OrchestratorToolBridge} from './orchestrator/pi-extension.js';
+import {
+  CROSS_AGENT_TOOL_NAMES,
+  createCrossAgentExtension,
+  type CrossAgentToolBridge
+} from './cross-agent/pi-extension.js';
 
 export type BackendOptions = {
   /** System prompt template copied onto the Agent at creation time. */
   template?: AgentTemplateSnapshot;
   /** Ignore SYSTEM.md / APPEND_SYSTEM.md and templates: Pi's built-in prompt, used for previews only. */
   piDefaultPrompt?: boolean;
-  /** In-process bridge for `profile=orchestrator` Agents. */
-  orchestratorBridge?: OrchestratorToolBridge;
+  /** Whether the model is offered the cross-agent (`pi2web_*`) tools; see setCrossAgent(). */
+  crossAgent?: boolean;
+  /** In-process bridge behind the cross-agent tools. Without it they are not registered at all. */
+  crossAgentBridge?: CrossAgentToolBridge;
 };
+/** The cross-agent switch of one session, read by its tools and changed by setCrossAgent(). */
+export type CrossAgentSwitch = {enabled: boolean};
 
 /** Older Pi builds resolved steer()/followUp() with undefined; treat anything but an explicit `handled` as queued. */
 const normalizeDisposition = (value: unknown): QueuedInputDisposition =>
@@ -49,7 +51,8 @@ export class SdkBackend implements AgentBackend {
   private constructor(
     private readonly session: AgentSession,
     private readonly agentId: string,
-    private readonly cwd: string
+    private readonly cwd: string,
+    private readonly crossAgent?: CrossAgentSwitch
   ) {
     const performance = new SessionPerformanceTracker(run =>
       this.session.sessionManager.appendCustomEntry(PERFORMANCE_ENTRY, run)
@@ -68,17 +71,21 @@ export class SdkBackend implements AgentBackend {
     agentId: string,
     cwd: string,
     sessionFile?: string,
-    profile: AgentProfile = 'default',
     options: BackendOptions = {}
   ): Promise<SdkBackend> {
     const sessionManager = sessionFile ? SessionManager.open(sessionFile) : SessionManager.create(cwd);
-    const {template, piDefaultPrompt, orchestratorBridge} = options;
-    // Inline instead of auto-discovered: normal Pi and normal pi2web agents never load orchestrator tools
-    // and system guidance.
-    const extensionFactories =
-      profile === 'orchestrator' && orchestratorBridge
-        ? [{name: 'pi2web-orchestrator', factory: createOrchestratorExtension(agentId, orchestratorBridge)}]
-        : [];
+    const {template, piDefaultPrompt, crossAgentBridge} = options;
+    // Inline instead of auto-discovered, so Pi outside pi2web never has these tools. They are registered
+    // inactive and reach the model only while the Agent's switch is on.
+    const crossAgent = crossAgentBridge ? {enabled: options.crossAgent === true} : undefined;
+    const extensionFactories = crossAgent
+      ? [
+          {
+            name: 'pi2web-cross-agent',
+            factory: createCrossAgentExtension(agentId, crossAgentBridge!, () => crossAgent.enabled)
+          }
+        ]
+      : [];
     // A template behaves like Pi's own prompt files: `replace` stands in for SYSTEM.md, `append` follows
     // APPEND_SYSTEM.md. `piDefaultPrompt` ignores both files to show what Pi itself would send.
     const systemPromptOverride = piDefaultPrompt
@@ -91,32 +98,73 @@ export class SdkBackend implements AgentBackend {
       : template?.mode === 'append'
         ? (base: string[]) => [...base, template.systemPrompt]
         : undefined;
-    // Orchestrator agents live in a neutral directory and must not inherit any project AGENTS.md.
-    const noContextFiles = profile === 'orchestrator';
-    const resourceLoader =
-      extensionFactories.length || systemPromptOverride || appendSystemPromptOverride || noContextFiles
-        ? new DefaultResourceLoader({
-            cwd,
-            agentDir: getAgentDir(),
-            extensionFactories,
-            noContextFiles,
-            systemPromptOverride,
-            appendSystemPromptOverride
-          })
+    // Like Pi's own default loader, ours shares the session's settings instead of reading a second copy.
+    const settingsManager =
+      extensionFactories.length || systemPromptOverride || appendSystemPromptOverride
+        ? SettingsManager.create(cwd, getAgentDir())
         : undefined;
+    const resourceLoader = settingsManager
+      ? new DefaultResourceLoader({
+          cwd,
+          agentDir: getAgentDir(),
+          settingsManager,
+          extensionFactories,
+          systemPromptOverride,
+          appendSystemPromptOverride
+        })
+      : undefined;
     if (resourceLoader) await resourceLoader.reload();
-    const {session, modelFallbackMessage} = await createAgentSession({cwd, sessionManager, resourceLoader});
+    const {session, modelFallbackMessage} = await createAgentSession({
+      cwd,
+      sessionManager,
+      resourceLoader,
+      ...(settingsManager ? {settingsManager} : {})
+    });
     if (modelFallbackMessage && !session.state.model) {
       session.dispose();
       throw Object.assign(new Error(modelFallbackMessage), {code: 'PI_MODEL_UNAVAILABLE'});
     }
-    return SdkBackend.fromSession(session, agentId, cwd);
+    return SdkBackend.fromSession(session, agentId, cwd, crossAgent);
   }
-  /** Wrap an existing Pi session; tests use it to drive a real session with a scripted model. */
-  static async fromSession(session: AgentSession, agentId: string, cwd: string) {
-    const backend = new SdkBackend(session, agentId, cwd);
+  /**
+   * Wrap an existing Pi session; tests use it to drive a real session with a scripted model.
+   * `crossAgent` is the switch the session's cross-agent extension reads, when it has one.
+   */
+  static async fromSession(
+    session: AgentSession,
+    agentId: string,
+    cwd: string,
+    crossAgent?: CrossAgentSwitch
+  ) {
+    const backend = new SdkBackend(session, agentId, cwd, crossAgent);
     await session.bindExtensions({uiContext: backend.extensionUi()});
+    backend.applyCrossAgent();
     return backend;
+  }
+  /**
+   * Show or hide the cross-agent tools, also in the middle of a run: Pi declares the change to the model
+   * before its next request, and records it in the transcript.
+   */
+  async setCrossAgent(enabled: boolean) {
+    if (!this.crossAgent) return;
+    this.crossAgent.enabled = enabled;
+    this.applyCrossAgent();
+  }
+  /**
+   * Make the active tools match the switch. Pi restores the tools a transcript declared when it opens a
+   * session or moves in its tree, which may predate a change made while the Agent was unloaded.
+   */
+  private applyCrossAgent() {
+    if (!this.crossAgent) return;
+    const active = this.session.getActiveToolNames(),
+      others = active.filter(name => !CROSS_AGENT_TOOL_NAMES.has(name)),
+      tools = this.session
+        .getAllTools()
+        .map(tool => tool.name)
+        .filter(name => CROSS_AGENT_TOOL_NAMES.has(name)),
+      wanted = this.crossAgent.enabled ? [...others, ...tools] : others;
+    if (wanted.length === active.length && wanted.every(name => active.includes(name))) return;
+    this.session.setActiveToolsByName(wanted);
   }
   // Slash commands, skills and prompt templates are expanded by prompt() itself (expandPromptTemplates defaults to true),
   // so `/name args` typed in the web composer behaves exactly like the Pi TUI.
@@ -295,8 +343,10 @@ export class SdkBackend implements AgentBackend {
       throw Object.assign(new Error('Session name must be 1-200 characters'), {code: 'INVALID_SESSION_NAME'});
     this.session.setSessionName(value);
   }
-  navigate(entryId: string) {
-    return this.session.navigateTree(entryId);
+  async navigate(entryId: string) {
+    const result = await this.session.navigateTree(entryId);
+    this.applyCrossAgent();
+    return result;
   }
   /**
    * A new session file with the branch before the user message `entryId`. The source session is left
@@ -430,6 +480,5 @@ export const createSdkBackend = (
   agentId: string,
   cwd: string,
   sessionFile?: string,
-  profile: AgentProfile = 'default',
   options: BackendOptions = {}
-) => SdkBackend.create(agentId, cwd, sessionFile, profile, options);
+) => SdkBackend.create(agentId, cwd, sessionFile, options);

@@ -19,7 +19,7 @@ import {EventEmitter} from 'node:events';
  */
 export type CallOutcome = 'done' | 'later';
 export type CallTools = {
-  /** Read the reported session: a timeline page, or one item's body (orchestrator's read_session). */
+  /** Read the reported session: a timeline page, or one item's body (pi2web_read_session). */
   readSession: (input: {
     limit?: number;
     before?: string;

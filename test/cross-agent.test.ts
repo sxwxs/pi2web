@@ -7,8 +7,13 @@ import {once} from 'node:events';
 import {Check} from 'typebox/value';
 import {RemotePiServer} from '../src/server.js';
 import {WorkspaceStore} from '../src/workspaces.js';
-import {AgentManager, MockBackend, type AgentEvent, type AgentProfile} from '../src/agents.js';
-import {createOrchestratorExtension} from '../src/orchestrator/pi-extension.js';
+import {AgentManager, MockBackend, type AgentEvent} from '../src/agents.js';
+import type {BackendOptions} from '../src/sdk-backend.js';
+import {
+  CROSS_AGENT_GUIDELINES,
+  CROSS_AGENT_TOOL_NAMES,
+  createCrossAgentExtension
+} from '../src/cross-agent/pi-extension.js';
 import schema from '../packages/protocol/websocket.schema.json' with {type: 'json'};
 
 class ScriptedBackend extends MockBackend {
@@ -47,7 +52,7 @@ afterEach(async () => {
 });
 
 async function setupServer() {
-  const root = await mkdtemp(path.join(tmpdir(), 'pi2web-orch-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'pi2web-cross-agent-'));
   const dataDir = path.join(root, 'data');
   const wsDir = path.join(root, 'repo');
   const subDir = path.join(wsDir, 'packages', 'api');
@@ -55,10 +60,10 @@ async function setupServer() {
   await writeFile(path.join(subDir, 'index.ts'), 'export const ok = true;\n');
 
   const workspaces = new WorkspaceStore();
-  const backends = new Map<string, {backend: ScriptedBackend; profile?: AgentProfile}>();
-  const agents = new AgentManager(workspaces, (id, cwd, sessionFile, profile, options) => {
+  const backends = new Map<string, {backend: ScriptedBackend; options?: BackendOptions}>();
+  const agents = new AgentManager(workspaces, (id, cwd, sessionFile, options) => {
     const backend = new ScriptedBackend(id, cwd, sessionFile, options);
-    backends.set(id, {backend, profile});
+    backends.set(id, {backend, options});
     return backend;
   });
 
@@ -67,7 +72,7 @@ async function setupServer() {
     dataDir,
     workspaces,
     agents,
-    orchestratorDebounceMs: 30,
+    watchDebounceMs: 30,
     schedulerTickMs: 60_000
   });
   cleanups.push(async () => {
@@ -95,74 +100,159 @@ async function setupServer() {
   return {root, dataDir, wsDir, subDir, workspace: wsRes.data, server, backends, base, token, call};
 }
 
-describe('orchestrator agents and tools', () => {
-  it('creates workspace-independent orchestrator agents, persists them across restarts, and loads built-in review template', async () => {
-    const {dataDir, server, call} = await setupServer();
+describe('cross-agent communication', () => {
+  it('turns on at creation or at any time, also during a run, and persists across restarts', async () => {
+    const {dataDir, workspace, server, backends, base, token, call} = await setupServer();
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/api/v1/ws`, {
+      headers: {authorization: `Bearer ${token}`}
+    });
+    cleanups.push(async () => ws.terminate());
+    const frames: any[] = [];
+    ws.on('message', raw => frames.push(JSON.parse(String(raw))));
+    await once(ws, 'open');
+    ws.send(JSON.stringify({type: 'subscribe_all'}));
+    await vi.waitFor(() => expect(frames.some(m => m.type === 'subscribed_all')).toBe(true));
 
-    const templatesRes = await call('GET', '/api/v1/agent-templates?includeBuiltIn=true');
-    expect(templatesRes.status).toBe(200);
-    expect(templatesRes.data.builtIn.map((t: any) => t.id)).toContain('multi-agent-review');
+    const lead = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
+    expect(lead.crossAgent).toBe(true);
+    expect(backends.get(lead.agentId)!.options?.crossAgent).toBe(true);
+    const plain = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
+    expect(plain.crossAgent).toBe(false);
+    expect(backends.get(plain.agentId)!.backend.crossAgent).toBe(false);
+    expect(
+      (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: 'yes'})).status
+    ).toBe(400);
 
+    // During a run: the running session gets the tools, and every client hears of it.
+    const backend = backends.get(plain.agentId)!.backend;
+    const release = backend.holdNextTurn();
+    const run = server.agents.command(plain.agentId, 'prompt', 'long task');
+    await vi.waitFor(() => expect(server.agents.get(plain.agentId).record.status).toBe('streaming'));
+    const turnedOn = await call('POST', `/api/v1/agents/${plain.agentId}/cross-agent`, {enabled: true});
+    expect(turnedOn).toMatchObject({status: 200, data: {crossAgent: true}});
+    expect(backend.crossAgent).toBe(true);
+    expect(server.agents.get(plain.agentId).record.status).toBe('streaming');
+    await vi.waitFor(() =>
+      expect(
+        frames.find(m => m.type === 'agent_event' && m.event.type === 'cross_agent_changed')
+      ).toMatchObject({agentId: plain.agentId, status: 'streaming', event: {enabled: true}})
+    );
+    expect(
+      Check(
+        schema as any,
+        frames.find(m => m.type === 'agent_event' && m.event.type === 'cross_agent_changed')
+      )
+    ).toBe(true);
+    release();
+    await run;
+    expect(
+      (await call('GET', '/api/v1/agents')).data.find((a: any) => a.agentId === plain.agentId)
+    ).toMatchObject({crossAgent: true});
+    expect((await call('POST', `/api/v1/agents/${plain.agentId}/cross-agent`, {})).status).toBe(400);
+
+    // Unloaded: only the record changes, and the next load starts with it.
+    await call('DELETE', `/api/v1/agents/${lead.agentId}`);
+    expect(
+      (await call('POST', `/api/v1/agents/${lead.agentId}/cross-agent`, {enabled: false})).data.crossAgent
+    ).toBe(false);
+
+    // The prompt preview shows a template together with the tools.
     const preview = await call(
       'GET',
-      '/api/v1/system-prompt/preview?profile=orchestrator&templateId=multi-agent-review'
+      `/api/v1/system-prompt/preview?workspaceId=${workspace.id}&templateId=multi-agent-review&crossAgent=true`
     );
-    expect(preview.status).toBe(200);
     expect(preview.data.systemPrompt).toContain('多模型并行代码评审');
-
-    const created = await call('POST', '/api/v1/agents', {
-      profile: 'orchestrator',
-      sessionName: 'Main Orchestrator',
-      templateId: 'multi-agent-review'
-    });
-    expect(created.status).toBe(201);
-    expect(created.data.profile).toBe('orchestrator');
-    expect(created.data.workspaceId).toBeUndefined();
-    expect(created.data.sessionName).toBe('Main Orchestrator');
-    expect(created.data.template.id).toBe('multi-agent-review');
+    expect(preview.data.systemPrompt).toContain('Mock cross-agent tools');
+    const templates = await call('GET', '/api/v1/agent-templates?includeBuiltIn=true');
+    expect(templates.data.builtIn.map((t: any) => t.id)).toContain('multi-agent-review');
 
     await server.stop();
-
-    // Restart with a fresh server instance against the same DB.
-    const restarted = new RemotePiServer({
-      port: 0,
-      dataDir,
-      agents: new AgentManager(
-        new WorkspaceStore(),
-        (id, cwd, sessionFile, _p, opts) => new ScriptedBackend(id, cwd, sessionFile, opts)
-      )
-    });
-    // Use default workspaces wired to metadata via server.
-    await restarted.stop();
     const workspaces2 = new WorkspaceStore();
-    const agents2 = new AgentManager(
-      workspaces2,
-      (id, cwd, sessionFile, _p, opts) => new ScriptedBackend(id, cwd, sessionFile, opts)
-    );
+    const loaded: BackendOptions[] = [];
+    const agents2 = new AgentManager(workspaces2, (id, cwd, sessionFile, opts) => {
+      loaded.push(opts ?? {});
+      return new ScriptedBackend(id, cwd, sessionFile, opts);
+    });
     const server2 = new RemotePiServer({port: 0, dataDir, workspaces: workspaces2, agents: agents2});
     cleanups.push(async () => server2.stop());
     await server2.start();
-
-    const restored = server2.agents.list().find(a => a.agentId === created.data.agentId);
-    expect(restored).toBeDefined();
-    expect(restored!.profile).toBe('orchestrator');
-    expect(restored!.workspaceId).toBeUndefined();
-    expect(restored!.sessionName).toBe('Main Orchestrator');
+    expect(server2.agents.get(plain.agentId).record.crossAgent).toBe(true);
+    expect(server2.agents.get(lead.agentId).record.crossAgent).toBe(false);
+    await server2.agents.state(plain.agentId);
+    expect(loaded.at(-1)).toMatchObject({crossAgent: true});
   });
 
+  it('registers inactive tools whose guidelines come with them, and refuses calls while switched off', async () => {
+    const {workspace, server, call} = await setupServer();
+    const lead = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
+    const tools: Record<string, any> = {};
+    const events: string[] = [];
+    let enabled = false;
+    createCrossAgentExtension(
+      lead.agentId,
+      server.crossAgentToolBridge(),
+      () => enabled
+    )({
+      on: (name: string) => events.push(name),
+      registerTool: (tool: any) => (tools[tool.name] = tool)
+    } as any);
+    expect(new Set(Object.keys(tools))).toEqual(CROSS_AGENT_TOOL_NAMES);
+    expect(Object.values(tools).every(tool => tool.defaultActive === false)).toBe(true);
+    // No system prompt rewrite: the guidance is part of the tools.
+    expect(events).toEqual([]);
+    expect(tools.pi2web_list_agents.promptGuidelines).toBe(CROSS_AGENT_GUIDELINES);
+    await expect(tools.pi2web_list_workspaces.execute('call-1', {})).rejects.toThrow(/turned off/);
+    enabled = true;
+    const result = await tools.pi2web_list_workspaces.execute('call-2', {});
+    expect(JSON.parse(result.content[0].text).workspaces[0].id).toBe(workspace.id);
+  });
+
+  it('keeps agents with cross-agent communication from messaging, controlling or watching each other', async () => {
+    const {workspace, server, backends, call} = await setupServer();
+    const lead = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
+    const peer = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
+    const service = server.crossAgentService;
+    await expect(service.sendMessage(lead.agentId, {agentId: peer.agentId, message: 'hi'})).rejects.toThrow(
+      /cross-agent communication on/
+    );
+    await expect(
+      service.controlAgent(lead.agentId, {agentId: peer.agentId, action: 'abort'})
+    ).rejects.toThrow(/cross-agent communication on/);
+    const release = backends.get(peer.agentId)!.backend.holdNextTurn();
+    const run = server.agents.command(peer.agentId, 'prompt', 'busy');
+    await vi.waitFor(() => expect(server.agents.get(peer.agentId).record.status).toBe('streaming'));
+    expect(() => service.watchAgents(lead.agentId, {action: 'watch', agentId: peer.agentId})).toThrow(
+      /cross-agent communication on/
+    );
+    release();
+    await run;
+    // Without it, an agent cannot watch at all.
+    const plain = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
+    expect(() => server.watchHub.watch(plain.agentId, peer.agentId)).toThrow(/cross-agent communication on/);
+    // Agents it creates have it off, and it can find which agents have it on.
+    const worker = await service.createWorker(lead.agentId, {workspaceId: workspace.id});
+    expect(worker.agent.crossAgent).toBe(false);
+    expect(
+      (service.listAgents(lead.agentId, {crossAgent: true}) as any[]).map(agent => agent.agentId)
+    ).toEqual([peer.agentId]);
+    // Without a workspace, models are listed for the caller's own directory.
+    await expect(service.listModels(lead.agentId)).resolves.toMatchObject({models: []});
+  });
+});
+
+describe('cross-agent tools', () => {
   it('exposes pi2web_* tools via inline extension and supports list, search, read, create, send, and control', async () => {
     const {subDir, workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator', sessionName: 'Boss'})).data;
+    const orch = (
+      await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true, sessionName: 'Boss'})
+    ).data;
 
     const registeredTools: Record<string, any> = {};
-    let systemPromptHandler: ((ev: {systemPrompt: string}) => {systemPrompt: string}) | undefined;
-    createOrchestratorExtension(
+    createCrossAgentExtension(
       orch.agentId,
-      server.orchestratorToolBridge()
+      server.crossAgentToolBridge()
     )({
-      on: (name: string, fn: any) => {
-        if (name === 'before_agent_start') systemPromptHandler = fn;
-      },
+      on: () => {},
       registerTool: (tool: any) => {
         registeredTools[tool.name] = tool;
       }
@@ -183,7 +273,6 @@ describe('orchestrator agents and tools', () => {
         'pi2web_create_schedule'
       ])
     );
-    expect(systemPromptHandler?.({systemPrompt: 'base'}).systemPrompt).toContain('Pi2Web Orchestrator Role');
 
     const runTool = async (name: string, args: Record<string, unknown> = {}) => {
       const result = await registeredTools[name].execute('call-1', args);
@@ -201,7 +290,7 @@ describe('orchestrator agents and tools', () => {
       initialPrompt: 'Inspect index.ts'
     });
     expect(created.agent.workspaceId).toBe(workspace.id);
-    expect(created.agent.profile).toBe('default');
+    expect(created.agent.crossAgent).toBe(false);
     expect(created.agent.sessionName).toBe('API Worker');
 
     await vi.waitFor(() => {
@@ -230,7 +319,7 @@ describe('orchestrator agents and tools', () => {
       )
     ).toBe(true);
 
-    // Prevent self-messaging and orchestrator-to-orchestrator messaging.
+    // Prevent self-messaging.
     await expect(runTool('pi2web_send_message', {agentId: orch.agentId, message: 'loop'})).rejects.toThrow(
       /cannot send messages to itself/i
     );
@@ -249,10 +338,12 @@ describe('orchestrator agents and tools', () => {
 
   it('pushes reverse completion notifications (single & notifyGroup barrier) and streams watch state over WS', async () => {
     const {workspace, server, backends, base, token, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator', sessionName: 'Lead'})).data;
+    const orch = (
+      await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true, sessionName: 'Lead'})
+    ).data;
     const orchBackend = backends.get(orch.agentId)!.backend;
 
-    // Subscribe over WebSocket to validate orchestrator_watches matches the published schema.
+    // Subscribe over WebSocket to validate agent_watches matches the published schema.
     const ws = new WebSocket(`${base.replace('http', 'ws')}/api/v1/ws`, {
       headers: {authorization: `Bearer ${token}`}
     });
@@ -271,14 +362,14 @@ describe('orchestrator agents and tools', () => {
     const release1 = backends.get(w1.agentId)!.backend.holdNextTurn();
     const release2 = backends.get(w2.agentId)!.backend.holdNextTurn();
 
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w1.agentId,
       message: 'Review PR part 1',
       notifyOnComplete: true,
       notifyGroup: 'review-r1',
       notifyLabel: 'model-A'
     });
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w2.agentId,
       message: 'Review PR part 2',
       notifyOnComplete: true,
@@ -289,21 +380,21 @@ describe('orchestrator agents and tools', () => {
     await vi.waitFor(() =>
       expect(
         wsMessages.some(
-          m => m.type === 'orchestrator_watches' && m.agentId === orch.agentId && m.watches.length === 2
+          m => m.type === 'agent_watches' && m.agentId === orch.agentId && m.watches.length === 2
         )
       ).toBe(true)
     );
     const watchFrame = wsMessages.find(
-      m => m.type === 'orchestrator_watches' && m.agentId === orch.agentId && m.watches.length === 2
+      m => m.type === 'agent_watches' && m.agentId === orch.agentId && m.watches.length === 2
     );
     expect(Check(schema as any, watchFrame)).toBe(true);
 
-    // Finishing only worker 1 must NOT wake the orchestrator yet (group barrier).
+    // Finishing only worker 1 must NOT wake the watching agent yet (group barrier).
     release1();
     await new Promise(r => setTimeout(r, 120));
     expect(orchBackend.prompts).toHaveLength(0);
 
-    // Finishing worker 2 wakes the orchestrator ONCE with both results.
+    // Finishing worker 2 wakes the watching agent ONCE with both results.
     release2();
     await vi.waitFor(() => expect(orchBackend.prompts).toHaveLength(1));
     expect(orchBackend.prompts[0]).toContain('[pi2web completion notification]');
@@ -311,62 +402,69 @@ describe('orchestrator agents and tools', () => {
     expect(orchBackend.prompts[0]).toContain('Reviewer 2');
     expect(orchBackend.prompts[0]).toContain('Mock response: Review PR part 1');
     expect(orchBackend.prompts[0]).toContain('Mock response: Review PR part 2');
-    expect(server.orchestratorHub.listFor(orch.agentId)).toEqual([]);
+    expect(server.watchHub.listFor(orch.agentId)).toEqual([]);
   });
 
-  it('clears orchestrator watches via REST API and when orchestrator is unloaded', async () => {
+  it('clears watches via REST API and when cross-agent communication is turned off', async () => {
     const {workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator'})).data;
+    const orch = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
     const worker = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
     const release = backends.get(worker.agentId)!.backend.holdNextTurn();
 
-    const sent = await server.orchestratorService.sendMessage(orch.agentId, {
+    const sent = await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: worker.agentId,
       message: 'Work',
       notifyOnComplete: true
     });
-    expect(server.orchestratorHub.listFor(orch.agentId)).toHaveLength(1);
+    expect(server.watchHub.listFor(orch.agentId)).toHaveLength(1);
 
     const del = await call('DELETE', `/api/v1/agents/${orch.agentId}/watches/${sent.watch!.id}`);
     expect(del.status).toBe(200);
     expect(del.data.removed).toBe(1);
-    expect(server.orchestratorHub.listFor(orch.agentId)).toEqual([]);
+    expect(server.watchHub.listFor(orch.agentId)).toEqual([]);
+
+    await server.crossAgentService.watchAgents(orch.agentId, {action: 'watch', agentId: worker.agentId});
+    expect(server.watchHub.listFor(orch.agentId)).toHaveLength(1);
+    await call('POST', `/api/v1/agents/${orch.agentId}/cross-agent`, {enabled: false});
+    expect(server.watchHub.listFor(orch.agentId)).toEqual([]);
 
     release();
   });
 
-  it('reuses orchestrator tools for scheduled task CRUD and handles dialog waiting_for_user alerts', async () => {
+  it('reuses the cross-agent tools for scheduled task CRUD and handles dialog waiting_for_user alerts', async () => {
     const {workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator', sessionName: 'Mgr'})).data;
+    const orch = (
+      await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true, sessionName: 'Mgr'})
+    ).data;
     const orchBackend = backends.get(orch.agentId)!.backend;
 
-    // 1. Schedule CRUD via orchestrator service (same path the tools call).
-    const sched = await server.orchestratorService.createSchedule(orch.agentId, {
+    // 1. Schedule CRUD via the cross-agent service (same path the tools call).
+    const sched = await server.crossAgentService.createSchedule(orch.agentId, {
       name: 'Morning Report',
       scheduleKind: 'cron',
       scheduleExpr: '0 9 * * *',
       prompt: 'Summarize recent commits',
-      notifyMode: 'orchestrator'
+      notifyMode: 'agent'
     });
-    expect(sched.notifyOrchestratorId).toBe(orch.agentId);
-    expect(server.orchestratorService.listSchedules().map(s => s.id)).toContain(sched.id);
-    const updated = await server.orchestratorService.updateSchedule(orch.agentId, sched.id, {enabled: false});
+    expect(sched.notifyAgentId).toBe(orch.agentId);
+    expect(server.crossAgentService.listSchedules().map(s => s.id)).toContain(sched.id);
+    const updated = await server.crossAgentService.updateSchedule(orch.agentId, sched.id, {enabled: false});
     expect(updated.enabled).toBe(false);
-    expect(server.orchestratorService.deleteSchedule(sched.id)).toEqual({deleted: true, id: sched.id});
+    expect(server.crossAgentService.deleteSchedule(sched.id)).toEqual({deleted: true, id: sched.id});
 
-    // 2. Worker enters waiting_for_user -> orchestrator is notified promptly even inside a notifyGroup.
+    // 2. Worker enters waiting_for_user -> the watching agent is notified promptly even inside a notifyGroup.
     const w1 = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, sessionName: 'W1'})).data;
     const w2 = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, sessionName: 'W2'})).data;
     const release1 = backends.get(w1.agentId)!.backend.holdNextTurn();
     const release2 = backends.get(w2.agentId)!.backend.holdNextTurn();
 
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w1.agentId,
       message: 'Step 1',
       notifyOnComplete: true,
       notifyGroup: 'g-alert'
     });
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w2.agentId,
       message: 'Step 2',
       notifyOnComplete: true,
@@ -392,29 +490,29 @@ describe('orchestrator agents and tools', () => {
     expect(orchBackend.prompts[1]).toContain('W2');
   });
 
-  it('prevents orchestrator notification from racing while orchestrator is busy streaming', async () => {
+  it('prevents a completion notification from racing while the watching agent is busy streaming', async () => {
     const {workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator'})).data;
+    const orch = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
     const orchBackend = backends.get(orch.agentId)!.backend;
     const worker = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, sessionName: 'Fast'}))
       .data;
 
-    // Hold orchestrator's own turn while worker runs and completes.
+    // Hold the watching agent's own turn while worker runs and completes.
     const releaseOrch = orchBackend.holdNextTurn();
-    const orchRun = server.agents.command(orch.agentId, 'prompt', 'User asks orchestrator');
+    const orchRun = server.agents.command(orch.agentId, 'prompt', 'User asks the lead agent');
     await vi.waitFor(() => expect(server.agents.get(orch.agentId).record.status).toBe('streaming'));
 
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: worker.agentId,
       message: 'Quick task',
       notifyOnComplete: true
     });
     await vi.waitFor(() => expect(server.agents.get(worker.agentId).record.status).toBe('idle'));
     await new Promise(r => setTimeout(r, 80));
-    // Orchestrator is still streaming its first turn, so notification must wait.
+    // The watching agent is still streaming its first turn, so notification must wait.
     expect(orchBackend.prompts).toHaveLength(1);
 
-    // Once orchestrator finishes its turn, queued notification is delivered automatically.
+    // Once the watching agent finishes its turn, queued notification is delivered automatically.
     releaseOrch();
     await orchRun;
     await vi.waitFor(() => expect(orchBackend.prompts).toHaveLength(2));
@@ -422,22 +520,22 @@ describe('orchestrator agents and tools', () => {
     expect(orchBackend.prompts[1]).toContain('Quick task');
   });
 
-  it('keeps a notifyGroup open while the orchestrator is still streaming so a fast first worker cannot split the group', async () => {
+  it('keeps a notifyGroup open while the watching agent is still streaming so a fast first worker cannot split the group', async () => {
     const {workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator'})).data;
+    const orch = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
     const orchBackend = backends.get(orch.agentId)!.backend;
     const w1 = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, sessionName: 'Fast-1'}))
       .data;
     const w2 = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, sessionName: 'Slow-2'}))
       .data;
 
-    // Orchestrator is mid-turn while dispatching reviewer 1 and reviewer 2 into the same group.
+    // The watching agent is mid-turn while dispatching reviewer 1 and reviewer 2 into the same group.
     const releaseOrch = orchBackend.holdNextTurn();
     const orchRun = server.agents.command(orch.agentId, 'prompt', 'Run parallel review');
     await vi.waitFor(() => expect(server.agents.get(orch.agentId).record.status).toBe('streaming'));
 
     // Reviewer 1 finishes immediately BEFORE reviewer 2 is even registered.
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w1.agentId,
       message: 'Review A',
       notifyOnComplete: true,
@@ -446,9 +544,9 @@ describe('orchestrator agents and tools', () => {
     await vi.waitFor(() => expect(server.agents.get(w1.agentId).record.status).toBe('idle'));
     await new Promise(r => setTimeout(r, 60));
 
-    // Now orchestrator registers reviewer 2 (held) into the same group and finishes its own turn.
+    // Now the watching agent registers reviewer 2 (held) into the same group and finishes its own turn.
     const release2 = backends.get(w2.agentId)!.backend.holdNextTurn();
-    await server.orchestratorService.sendMessage(orch.agentId, {
+    await server.crossAgentService.sendMessage(orch.agentId, {
       agentId: w2.agentId,
       message: 'Review B',
       notifyOnComplete: true,
@@ -460,7 +558,7 @@ describe('orchestrator agents and tools', () => {
 
     // Must still wait for reviewer 2 rather than firing a partial notification for reviewer 1.
     expect(orchBackend.prompts).toHaveLength(1);
-    expect(server.orchestratorHub.listFor(orch.agentId)).toHaveLength(2);
+    expect(server.watchHub.listFor(orch.agentId)).toHaveLength(2);
 
     release2();
     await vi.waitFor(() => expect(orchBackend.prompts).toHaveLength(2));
@@ -470,7 +568,7 @@ describe('orchestrator agents and tools', () => {
 
   it('archives metadata when createWorker fails during initialPrompt preflight', async () => {
     const {workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator'})).data;
+    const orch = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
     const origCreate = server.agents.create.bind(server.agents);
     vi.spyOn(server.agents, 'create').mockImplementationOnce(async (...args) => {
       const rec = await origCreate(...args);
@@ -481,7 +579,7 @@ describe('orchestrator agents and tools', () => {
     });
 
     await expect(
-      server.orchestratorService.createWorker(orch.agentId, {
+      server.crossAgentService.createWorker(orch.agentId, {
         workspaceId: workspace.id,
         sessionName: 'Doomed',
         initialPrompt: 'fail now'
@@ -494,7 +592,7 @@ describe('orchestrator agents and tools', () => {
 
   it('rejects explicit watch on idle agent, surfaces existing dialog on watch, drops pending notice on unwatch, and slices long itemId bodies', async () => {
     const {workspace, server, backends, call} = await setupServer();
-    const orch = (await call('POST', '/api/v1/agents', {profile: 'orchestrator'})).data;
+    const orch = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, crossAgent: true})).data;
     const orchBackend = backends.get(orch.agentId)!.backend;
     const worker = (
       await call('POST', '/api/v1/agents', {
@@ -506,19 +604,19 @@ describe('orchestrator agents and tools', () => {
 
     // 1. Explicit watch rejects idle worker; unwatch requires an explicit target/watchId.
     expect(() =>
-      server.orchestratorService.watchAgents(orch.agentId, {action: 'watch', agentId: worker.agentId})
+      server.crossAgentService.watchAgents(orch.agentId, {action: 'watch', agentId: worker.agentId})
     ).toThrow(/no active run to watch/i);
-    expect(() => server.orchestratorService.watchAgents(orch.agentId, {action: 'unwatch'})).toThrow(
+    expect(() => server.crossAgentService.watchAgents(orch.agentId, {action: 'unwatch'})).toThrow(
       /watchId or agentId is required/i
     );
 
     // 2. Search with workspace-relative cwd and partial prefix works without failing.
-    const byRel = await server.orchestratorService.searchSessions(orch.agentId, {
+    const byRel = await server.crossAgentService.searchSessions(orch.agentId, {
       workspaceId: workspace.id,
       cwd: 'packages/api'
     });
     expect(byRel.agents.map(a => a.agentId)).toContain(worker.agentId);
-    const byPrefix = await server.orchestratorService.searchSessions(orch.agentId, {
+    const byPrefix = await server.crossAgentService.searchSessions(orch.agentId, {
       workspaceId: workspace.id,
       cwd: 'packages/ap'
     });
@@ -527,9 +625,9 @@ describe('orchestrator agents and tools', () => {
     // 3. Long itemId body returns unmodified slices with offset/hasMore/nextOffset.
     const longText = 'line1\n  indented   spaces\n' + 'X'.repeat(500);
     await server.agents.command(worker.agentId, 'prompt', longText);
-    const page = await server.orchestratorService.readSession({agentId: worker.agentId, limit: 10});
+    const page = await server.crossAgentService.readSession({agentId: worker.agentId, limit: 10});
     const userItem = page.items!.find((i: any) => i.kind === 'user') as any;
-    const slice1 = await server.orchestratorService.readSession({
+    const slice1 = await server.crossAgentService.readSession({
       agentId: worker.agentId,
       itemId: userItem.id,
       offset: 0,
@@ -537,7 +635,7 @@ describe('orchestrator agents and tools', () => {
     });
     expect(slice1.hasMore).toBe(true);
     expect(slice1.body).toBe(longText.slice(0, 120));
-    const slice2 = await server.orchestratorService.readSession({
+    const slice2 = await server.crossAgentService.readSession({
       agentId: worker.agentId,
       itemId: userItem.id,
       offset: slice1.nextOffset,
@@ -547,9 +645,9 @@ describe('orchestrator agents and tools', () => {
     expect(`${slice1.body}${slice2.body}`).toBe(longText);
 
     // 4. Adding a watch after a worker already entered waiting_for_user surfaces the existing dialog,
-    //    and unwatching while the orchestrator is busy purges that queued dialog notice.
+    //    and unwatching while the watching agent is busy purges that queued dialog notice.
     const releaseOrch = orchBackend.holdNextTurn();
-    const orchRun = server.agents.command(orch.agentId, 'prompt', 'Busy orchestrator');
+    const orchRun = server.agents.command(orch.agentId, 'prompt', 'Busy lead agent');
     await vi.waitFor(() => expect(server.agents.get(orch.agentId).record.status).toBe('streaming'));
 
     const releaseWorker = backends.get(worker.agentId)!.backend.holdNextTurn();
@@ -563,12 +661,12 @@ describe('orchestrator agents and tools', () => {
     });
     await vi.waitFor(() => expect(server.agents.get(worker.agentId).record.status).toBe('waiting_for_user'));
 
-    const {watch} = server.orchestratorService.watchAgents(orch.agentId, {
+    const {watch} = server.crossAgentService.watchAgents(orch.agentId, {
       action: 'watch',
       agentId: worker.agentId
     });
-    // Cancel the watch before the orchestrator finishes; queued dialog notification must also be purged.
-    server.orchestratorService.watchAgents(orch.agentId, {action: 'unwatch', watchId: watch!.id});
+    // Cancel the watch before the watching agent finishes; queued dialog notification must also be purged.
+    server.crossAgentService.watchAgents(orch.agentId, {action: 'unwatch', watchId: watch!.id});
     releaseOrch();
     await orchRun;
     await new Promise(r => setTimeout(r, 100));

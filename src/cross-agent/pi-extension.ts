@@ -1,4 +1,4 @@
-import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+import type {ExtensionAPI, ToolDefinition} from '@earendil-works/pi-coding-agent';
 import {StringEnum} from '@earendil-works/pi-ai';
 import {Type} from 'typebox';
 import type {
@@ -12,16 +12,19 @@ import type {
 import type {ScheduleTaskInput} from '../schedules.js';
 
 /**
- * In-process bridge owned by the pi2web server for `profile=orchestrator` Agents.
+ * In-process bridge owned by the pi2web server behind the cross-agent tools.
  * No pairing code or HTTP endpoint enters model context.
  */
-export type OrchestratorToolBridge = {
+export type CrossAgentToolBridge = {
   listWorkspaces: () => unknown;
-  listModels: (input: {workspaceId?: string; relativeCwd?: string; cwd?: string}) => Promise<unknown>;
+  listModels: (
+    callerId: string,
+    input: {workspaceId?: string; relativeCwd?: string; cwd?: string}
+  ) => Promise<unknown>;
   listTemplates: () => unknown;
   listAgents: (
     callerId: string,
-    filter: {status?: string; workspaceId?: string; cwd?: string; profile?: string; includeSelf?: boolean}
+    filter: {status?: string; workspaceId?: string; cwd?: string; crossAgent?: boolean; includeSelf?: boolean}
   ) => unknown;
   searchSessions: (callerId: string, input: SearchSessionsInput) => Promise<unknown>;
   readSession: (input: ReadSessionInput) => Promise<unknown>;
@@ -50,33 +53,61 @@ export type OrchestratorToolBridge = {
   runScheduleNow: (id: string) => Promise<unknown>;
 };
 
-export const ORCHESTRATOR_SYSTEM_GUIDANCE = `## Pi2Web Orchestrator Role
-You are a top-level Pi2Web orchestrator agent. You are not bound to a single project directory: your job is to inspect workspaces and sessions, create and coordinate project-level coding agents, synthesize multi-agent work (such as multi-model code reviews), and manage scheduled tasks.
+export const CROSS_AGENT_TOOL_NAMES = new Set([
+  'pi2web_list_workspaces',
+  'pi2web_list_models',
+  'pi2web_list_agents',
+  'pi2web_search_sessions',
+  'pi2web_read_session',
+  'pi2web_create_agent',
+  'pi2web_send_message',
+  'pi2web_watch_agents',
+  'pi2web_control_agent',
+  'pi2web_list_schedules',
+  'pi2web_create_schedule',
+  'pi2web_update_schedule',
+  'pi2web_delete_schedule',
+  'pi2web_run_schedule'
+]);
 
-Guidelines:
-- Use your built-in read/bash tools freely for quick discovery (listing directories, checking git status/diff, inspecting files) when locating projects or verifying worker outputs.
-- Delegate substantive project edits, tests, builds, and long coding tasks to dedicated code agents created via \`pi2web_create_agent\` in the appropriate workspace directory.
-- Start with \`pi2web_list_workspaces\` / \`pi2web_list_agents\` when you do not yet know which workspaces or sessions exist.
-- Asynchronous completion notifications:
-  - Set \`notifyOnComplete: true\` on \`pi2web_create_agent\` or \`pi2web_send_message\` (or call \`pi2web_watch_agents\`) whenever you need to follow up after a worker finishes.
-  - When dispatching parallel workers for the same stage (for example multiple independent reviewers), pass the same \`notifyGroup\` string so pi2web waits until every worker in that group finishes and wakes you once with all results.
-  - After dispatching async workers, briefly tell the user what you launched and end your turn — do not sleep, busy-wait, or poll in bash. Pi2Web will push a \`[pi2web completion notification]\` into this conversation automatically.
-- Keep session reads lightweight: \`pi2web_read_session\` returns compact summaries by default; fetch specific \`itemId\` bodies only when needed.
-- For recurring automation (e.g., periodic inbox checks or daily repo reports), use the \`pi2web_*_schedule\` tools. Each scheduled run starts in a fresh empty context and archives results under its own history directory (\`runs/\`, \`latest.md\`, optional \`memory.md\`).`;
+/**
+ * How to use the tools. Pi adds a tool's guidelines to the system prompt while the tool is active, so they
+ * come and go with the tools, also in the middle of a session.
+ */
+export const CROSS_AGENT_GUIDELINES = [
+  'The pi2web_* tools reach the other Pi2Web agents: find and read their sessions, create agents in configured workspaces, send them messages, control them, and manage scheduled tasks. Use them when the user asks you to involve other agents or when splitting the work clearly helps; otherwise do the work yourself.',
+  'Start with pi2web_list_workspaces or pi2web_list_agents when you do not know which workspaces or agents exist.',
+  "To act on another agent's result, pass notifyOnComplete: true to pi2web_create_agent or pi2web_send_message (or use pi2web_watch_agents); give the parallel workers of one stage the same notifyGroup to be woken once with all their results. Then tell the user what you started and end your turn: do not sleep, poll, or busy-wait. pi2web pushes a [pi2web completion notification] into this conversation.",
+  'pi2web_read_session returns compact summaries; fetch the body of one itemId only when you need it.',
+  'Scheduled tasks (pi2web_*_schedule) start every run in a fresh, empty context and archive their results under their own history directory (runs/, latest.md, optional memory.md).'
+];
 
 const asJsonResult = (data: unknown) => ({
   content: [{type: 'text' as const, text: JSON.stringify(data, null, 2)}],
   details: {data}
 });
 
-/** Inline-only Pi extension loaded exclusively for `profile=orchestrator` sessions. */
-export function createOrchestratorExtension(agentId: string, bridge: OrchestratorToolBridge) {
-  return function orchestratorExtension(pi: ExtensionAPI) {
-    pi.on('before_agent_start', event => ({
-      systemPrompt: `${event.systemPrompt}\n\n${ORCHESTRATOR_SYSTEM_GUIDANCE}`
-    }));
+/**
+ * Inline Pi extension of every pi2web Agent. Its tools are registered inactive: pi2web activates them
+ * while cross-agent communication is on (`isEnabled`), and refuses a call that arrives while it is off.
+ */
+export function createCrossAgentExtension(
+  agentId: string,
+  bridge: CrossAgentToolBridge,
+  isEnabled: () => boolean = () => true
+) {
+  return function crossAgentExtension(pi: ExtensionAPI) {
+    const register = (tool: ToolDefinition<any>): void =>
+      pi.registerTool({
+        ...tool,
+        defaultActive: false,
+        async execute(...args) {
+          if (!isEnabled()) throw new Error('Cross-agent communication is turned off for this agent');
+          return tool.execute(...args);
+        }
+      });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_list_workspaces',
       label: 'List Workspaces',
       description: 'List all configured Pi2Web workspaces (workspaceId, label, and rootPath).',
@@ -87,11 +118,11 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_list_models',
       label: 'List Available Models',
       description:
-        'List models available in Pi (provider, id, name, reasoning) plus the current default model and Agent templates. Useful before launching multi-model workers or reviews.',
+        'List models available in Pi (provider, id, name, reasoning) plus the current default model and Agent templates. Without a workspace it lists the models available in your own working directory. Useful before launching multi-model workers or reviews.',
       promptSnippet: 'List available LLM models and Agent templates for creating code agents',
       parameters: Type.Object(
         {
@@ -105,19 +136,20 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       ),
       async execute(_id, input: any) {
         const [capabilities, templates] = await Promise.all([
-          bridge.listModels(input ?? {}),
+          bridge.listModels(agentId, input ?? {}),
           Promise.resolve(bridge.listTemplates())
         ]);
         return asJsonResult({capabilities, templates});
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_list_agents',
       label: 'List Agents',
       description:
-        'List Pi2Web agents with their current status, activity phase, cwd, sessionName, queue, follow-up outcome, and active completion watches.',
+        'List Pi2Web agents with their current status, activity phase, cwd, sessionName, queue, follow-up outcome, whether they have cross-agent communication on, and your active completion watches.',
       promptSnippet: 'List current Pi2Web agents and their live status',
+      promptGuidelines: CROSS_AGENT_GUIDELINES,
       parameters: Type.Object(
         {
           status: Type.Optional(
@@ -134,10 +166,13 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
           ),
           workspaceId: Type.Optional(Type.String()),
           cwd: Type.Optional(Type.String({description: 'Filter by cwd prefix'})),
-          profile: Type.Optional(StringEnum(['default', 'orchestrator'] as const)),
-          includeSelf: Type.Optional(
-            Type.Boolean({description: 'Include this orchestrator agent (default false)'})
-          )
+          crossAgent: Type.Optional(
+            Type.Boolean({
+              description:
+                'Only agents with cross-agent communication on (true) or off (false); you cannot message or control the former'
+            })
+          ),
+          includeSelf: Type.Optional(Type.Boolean({description: 'Include yourself (default false)'}))
         },
         {additionalProperties: false}
       ),
@@ -146,7 +181,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_search_sessions',
       label: 'Search Sessions',
       description:
@@ -169,7 +204,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_read_session',
       label: 'Read Session',
       description:
@@ -208,11 +243,11 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_create_agent',
       label: 'Create Code Agent',
       description:
-        'Create a new project-level code agent inside a configured workspace (by cwd or workspaceId+relativeCwd). Optionally specify model, thinkingLevel, templateId, sessionName, resume a sessionFile, and immediately launch initialPrompt with optional completion notification.',
+        'Create a new project-level code agent inside a configured workspace (by cwd or workspaceId+relativeCwd). Optionally specify model, thinkingLevel, templateId, sessionName, resume a sessionFile, and immediately launch initialPrompt with optional completion notification. The new agent does not get the pi2web_* tools.',
       promptSnippet: 'Create (and optionally prompt + watch) a new project code agent',
       parameters: Type.Object(
         {
@@ -240,7 +275,8 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
           ),
           notifyOnComplete: Type.Optional(
             Type.Boolean({
-              description: 'Push a completion notification back here when initialPrompt finishes'
+              description:
+                'Push a completion notification back here when initialPrompt finishes; then end your turn instead of polling'
             })
           ),
           notifyGroup: Type.Optional(
@@ -260,11 +296,11 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_send_message',
       label: 'Send Message to Agent',
       description:
-        'Send a prompt, follow-up, or steer message to an existing code agent. Set notifyOnComplete=true (optionally with notifyGroup) to receive an automatic completion notification when the agent finishes.',
+        'Send a prompt, follow-up, or steer message to an existing code agent. Set notifyOnComplete=true (optionally with notifyGroup) to receive an automatic completion notification when the agent finishes; then end your turn instead of polling. Agents that have cross-agent communication on cannot be messaged.',
       promptSnippet: 'Send a prompt, follow-up, or steer message to an existing code agent',
       parameters: Type.Object(
         {
@@ -282,11 +318,11 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_watch_agents',
       label: 'Watch Agents',
       description:
-        'List, add, or cancel completion notification watches on running agents without sending a new prompt.',
+        'List, add, or cancel completion notification watches on running agents without sending a new prompt. Agents that have cross-agent communication on cannot be watched.',
       promptSnippet: 'List, subscribe, or cancel completion watches on agents',
       parameters: Type.Object(
         {
@@ -303,11 +339,11 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_control_agent',
       label: 'Control Agent',
       description:
-        'Control a code agent: rename, set_model, set_thinking, pause (safe pause before next LLM call), cancel_pause, abort, stop (unload from memory), or archive (only when idle/unloaded).',
+        'Control a code agent: rename, set_model, set_thinking, pause (safe pause before next LLM call), cancel_pause, abort, stop (unload from memory), or archive (only when idle/unloaded). Agents that have cross-agent communication on cannot be controlled.',
       promptSnippet: 'Rename, change model/thinking, pause, abort, stop, or archive a code agent',
       parameters: Type.Object(
         {
@@ -341,7 +377,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
 
     // ---- Scheduled task management tools ----
 
-    pi.registerTool({
+    register({
       name: 'pi2web_list_schedules',
       label: 'List Scheduled Tasks',
       description:
@@ -365,7 +401,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_create_schedule',
       label: 'Create Scheduled Task',
       description:
@@ -401,11 +437,11 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
               description: 'Per-run timeout in seconds (default 1800; 0 disables timeout protection)'
             })
           ),
-          notifyMode: Type.Optional(StringEnum(['none', 'mail', 'orchestrator'] as const)),
-          notifyOrchestratorId: Type.Optional(
+          notifyMode: Type.Optional(StringEnum(['none', 'mail', 'agent'] as const)),
+          notifyAgentId: Type.Optional(
             Type.String({
               description:
-                'Orchestrator agentId to notify (defaults to this orchestrator when notifyMode="orchestrator")'
+                'Agent to push each result to when notifyMode="agent"; it needs cross-agent communication on (default: you)'
             })
           )
         },
@@ -416,7 +452,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_update_schedule',
       label: 'Update Scheduled Task',
       description:
@@ -445,8 +481,8 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
           thinkingLevel: Type.Optional(Type.Union([Type.Null(), Type.String()])),
           templateId: Type.Optional(Type.Union([Type.Null(), Type.String()])),
           timeoutSeconds: Type.Optional(Type.Integer({minimum: 0, maximum: 86400})),
-          notifyMode: Type.Optional(StringEnum(['none', 'mail', 'orchestrator'] as const)),
-          notifyOrchestratorId: Type.Optional(Type.Union([Type.Null(), Type.String()]))
+          notifyMode: Type.Optional(StringEnum(['none', 'mail', 'agent'] as const)),
+          notifyAgentId: Type.Optional(Type.Union([Type.Null(), Type.String()]))
         },
         {additionalProperties: false}
       ),
@@ -456,7 +492,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_delete_schedule',
       label: 'Delete Scheduled Task',
       description: 'Delete a scheduled task definition (past archived output files on disk are kept).',
@@ -467,7 +503,7 @@ export function createOrchestratorExtension(agentId: string, bridge: Orchestrato
       }
     });
 
-    pi.registerTool({
+    register({
       name: 'pi2web_run_schedule',
       label: 'Run Scheduled Task Now',
       description: 'Trigger an immediate fresh run of a scheduled task.',

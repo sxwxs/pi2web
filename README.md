@@ -203,9 +203,18 @@ pi2web \
 
 Agent 一轮运行正常结束或出错后，如果还没有任何设备打开过这个 Session，侧栏 Session 列表上方的「待查看」就列出它，附最终回复的开头；会话卡片上有蓝点，`n` / `N` 也会跳到它。点一下打开 Session。
 
-- 在任意设备上打开这个 Session、对话内容显示出来（选中且页面可见，手机上要进入对话视图；还在加载、加载失败或重连后尚未刷新都不算）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive（包括总控或定时任务归档）也会清除。「全部已读」清空当前列出的项。
+- 在任意设备上打开这个 Session、对话内容显示出来（选中且页面可见，手机上要进入对话视图；还在加载、加载失败或重连后尚未刷新都不算）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive（包括其他 Agent 或定时任务归档）也会清除。「全部已读」清空当前列出的项。
 - 保存在 Backend 的 SQLite（`unseen_results`），服务重启后、手机和电脑之间都一致。定时任务的运行不计入。
 - WebSocket：`result_unseen`（随 `agent_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`，带上所显示结果的 `settledAt`，只清除这一条：消息在路上耽搁时（例如手机短暂断网）新完成的结果不会被一起清掉。
+
+## 跨 Agent 通信
+
+任何 Agent 都可以开启「跨 Agent 通信」：新建时勾选，或随时在 Session 右键菜单中开启 / 关闭，卡片上显示「跨 Agent」标签。开启后它的模型能看到 `pi2web_*` 工具：列出 Workspace、模型和 Agent，搜索、阅读其他 Session，在 Workspace 中新建 code agent、给 Agent 发消息、控制它（改名、换模型、暂停、中止、停止、Archive），等待它完成，以及管理定时任务。
+
+- **运行中也能切换**：Pi 在下一次模型请求前向模型声明工具的变化，所以正在运行的 Agent 从下一步起就能用（或不再能用）。卸载中的 Agent 在下次加载时生效。工具的用法说明随工具一起进出 System Prompt（`replace` 模板没有 Pi 的规则段，只剩工具自身的说明）。
+- **完成通知**：发消息或新建 Agent 时可以要求完成后通知；同一 `notifyGroup` 的并行 Agent 全部结束后只唤醒一次，结果以 `[pi2web completion notification]` 推进对话。关闭跨 Agent 通信会取消它正在等待的通知。
+- **防止互相唤醒**：开启了跨 Agent 通信的 Agent 之间不能互相发消息、控制或新建等待（开启前已有的等待仍会通知一次）；它新建的 Agent 都不开启。
+- 以前的「总控 Agent」升级后就是开启了跨 Agent 通信的 Agent（仍在原来的目录，不属于任何 Workspace）；推送给总控的定时任务改为推送给同一个 Agent。
 
 ## Agent 来电（语音汇报，实验性）
 
@@ -392,11 +401,12 @@ pi2web --revoke-voice-token     # 停用
 - `GET/POST /api/v1/workspaces`
 - `GET /api/v1/workspaces/:id/tree|file|stat`
 - `GET /api/v1/sessions`
-- `GET/POST /api/v1/agents`（创建时可带 `profile`：`default`（默认）或 `orchestrator`）
+- `GET/POST /api/v1/agents`（创建时可带 `crossAgent: true` 开启跨 Agent 通信）
+- `POST /api/v1/agents/:id/cross-agent`：`{enabled}` 开启 / 关闭跨 Agent 通信，运行中也可以（从下一次模型请求起生效）
 - `GET/DELETE /api/v1/agents/:id`
 - `POST /api/v1/agents` 可带 `templateId` 选择 Agent 模板；`GET /api/v1/agents/:id/system-prompt` 返回该 Agent 当前生效的 System Prompt、模板快照及来源文件。
 - `GET/PUT /api/v1/system-prompt`：读取 / 写入 Pi 全局 `~/.pi/agent/SYSTEM.md`、`APPEND_SYSTEM.md`（`{kind: "system"|"append", content}`，空内容即删除文件）。
-- `GET /api/v1/system-prompt/preview?workspaceId=&relativeCwd=&templateId=&source=pi-default`：生成指定 cwd 下的有效 System Prompt；`source=pi-default` 忽略 SYSTEM.md / APPEND_SYSTEM.md，显示 Pi 内置 Prompt。
+- `GET /api/v1/system-prompt/preview?workspaceId=&relativeCwd=&templateId=&source=pi-default&crossAgent=true`：生成指定 cwd 下的有效 System Prompt（`crossAgent=true` 包含跨 Agent 工具）；`source=pi-default` 忽略 SYSTEM.md / APPEND_SYSTEM.md，显示 Pi 内置 Prompt。
 - `GET /api/v1/agent-templates`、`GET/PUT/DELETE /api/v1/agent-templates/:id`：管理 Agent 模板文件。
 - `GET/POST /api/v1/terminals`
 - `GET/DELETE /api/v1/terminals/:id`
@@ -407,7 +417,7 @@ pi2web --revoke-voice-token     # 停用
 - `GET /api/v1/agents/:id/commands` 返回该 Agent cwd 下可用的 prompt template 和 skill（`{name, description, argumentHint, source}`）。`prompt` 接口本身会展开 `/命令`、skill 和 prompt template。
 - `POST /api/v1/agents/:id/bash` 在 Agent Session 内执行命令（`{command, excludeFromContext}`），输出通过 `bash_execution_update` 事件流式推送并记录到 Session；`POST /api/v1/agents/:id/bash-abort` 取消。
 - `POST /api/v1/agents/:id/pause` 安全暂停：对话不再前进——正在执行的工具跑完、结果写入 Session 后，不再产生新的模型回复或工具调用（Agent 循环的下一轮，以及自动重试、溢出压缩后的重试、排队消息、扩展 `agent_before_settle` 要求的续跑都会被拦下；正在等待的重试退避会被立即取消）。Session 以工具结果（或用户消息）结尾，重启后也不丢失，之后发送新消息即从这里继续；暂停时排队的消息留在队列里，随下一次 prompt 送达。不拦截不推进对话的整理性模型调用（压缩摘要、提示缓存保温；保温仅在 `cacheWarming: idle` 时于暂停后继续，最长 30 分钟）。进度通过 `safe_pause` 事件推送：`requested`、`reached`（已拦下一次模型请求，正在收尾）、`paused`、`cancelled`、`finished`（未到暂停点运行就自行结束）；活动状态带 `pauseRequested {since, reached?}`。被暂停运行的 `agent_settled` 带 `paused: true`，邮件通知按“已中断”处理、语音不播报。`DELETE` 同一路径撤回暂停：已到暂停点、运行仍在收尾时（`reached` 之后、`paused` 之前）返回 `PAUSE_ALREADY_REACHED`；没有待生效的暂停时（包括运行已结束）为无操作并返回成功。撤回是否赶上以 `safe_pause` 事件（`cancelled` 或 `paused`）为准。
-- WebSocket `/api/v1/ws`（协议 v2，不做事件回放）：`subscribe_all` 先下发每个 Agent 的当前状态，再推送所有 Agent 的概览事件（状态、活动、队列、对话框、通知）；`focus` 选定正在查看的 Agent，只为它推送流式文本、时间线条目变化和用户 Shell 输出；`watch` 订阅已展开的运行中工具的输出。
+- WebSocket `/api/v1/ws`（协议 v3，不做事件回放）：`subscribe_all` 先下发每个 Agent 的当前状态，再推送所有 Agent 的概览事件（状态、活动、队列、对话框、通知）；`focus` 选定正在查看的 Agent，只为它推送流式文本、时间线条目变化和用户 Shell 输出；`watch` 订阅已展开的运行中工具的输出。
 - 会话内容通过 HTTP 时间线读取：`GET /api/v1/agents/:id/timeline?limit&before` 返回条目摘要（正文较小或需要阅读的条目内联），`GET /api/v1/agents/:id/sessions/:sessionId/items/:itemId` 按需返回完整正文；已完成条目永不改变，响应带 `immutable` 缓存头，浏览器可永久缓存。
 
 ## System Prompt 与 Agent 模板

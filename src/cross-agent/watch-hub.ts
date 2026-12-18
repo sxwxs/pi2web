@@ -4,20 +4,20 @@ import type {AgentEvent, AgentManager, AgentRecord} from '../agents.js';
 import {assistantText, clipSummaryField} from '../voice.js';
 
 /**
- * One-shot completion watches registered by an orchestrator Agent when it creates, prompts, or
+ * One-shot completion watches registered by an Agent with cross-agent communication on when it creates, prompts, or
  * explicitly watches a worker Agent.
  *
  * A watch fires once when the watched Agent settles (`agent_settled`), enters `waiting_for_user`
  * (an extension dialog needs human input), errors out, or is unloaded/archived. Multiple watches
  * sharing a `group` wait until every member of that group reaches a terminal outcome before waking
- * the orchestrator once with all results together; an urgent `waiting_for_user` dialog interrupts
- * immediately without consuming the rest of the group so the orchestrator can alert the user.
+ * the watching Agent once with all results together; an urgent `waiting_for_user` dialog interrupts
+ * immediately without consuming the rest of the group so the watching Agent can alert the user.
  */
 export type WatchOutcome = 'completed' | 'aborted' | 'paused' | 'error' | 'waiting_for_user' | 'stopped';
 
-export type OrchestratorWatch = {
+export type CompletionWatch = {
   id: string;
-  orchestratorId: string;
+  watcherId: string;
   targetId: string;
   group?: string;
   label?: string;
@@ -43,7 +43,7 @@ export type WatchResult = {
 
 export type WatchView = {
   id: string;
-  orchestratorId: string;
+  watcherId: string;
   targetId: string;
   targetName?: string;
   targetStatus?: string;
@@ -54,9 +54,9 @@ export type WatchView = {
   settled?: {outcome: WatchOutcome; finishedAt: number};
 };
 
-export type OrchestratorHubOptions = {
+export type WatchHubOptions = {
   agents: AgentManager;
-  /** Coalescing delay for ungrouped completions so nearly simultaneous workers wake the orchestrator once. */
+  /** Coalescing delay for ungrouped completions so nearly simultaneous workers wake the watching Agent once. */
   debounceMs?: number;
   /** Fallback flush delay when a watched Agent was already idle or finished without a follow-up event. */
   log?: (message: string) => void;
@@ -65,12 +65,12 @@ export type OrchestratorHubOptions = {
 const BUSY_STATUSES = new Set(['starting', 'streaming', 'waiting_for_user', 'stopping']);
 const SUMMARY_MAX_CHARS = 3000;
 
-export class OrchestratorHub {
+export class WatchHub {
   private emitter = new EventEmitter();
-  private watches = new Map<string, OrchestratorWatch>();
+  private watches = new Map<string, CompletionWatch>();
   /** Latest assistant output and error for currently watched Agents during their active run. */
   private lastReply = new Map<string, {text: string; error?: string}>();
-  /** Pending results waiting for debounce or for the orchestrator to become idle. */
+  /** Pending results waiting for debounce or for the watching Agent to become idle. */
   private pending = new Map<string, WatchResult[]>();
   private deliveryRetries = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -78,7 +78,7 @@ export class OrchestratorHub {
   private unsubscribe?: () => void;
   private closed = false;
   private readonly debounceMs: number;
-  constructor(private readonly options: OrchestratorHubOptions) {
+  constructor(private readonly options: WatchHubOptions) {
     this.debounceMs = options.debounceMs ?? 1200;
   }
 
@@ -112,54 +112,54 @@ export class OrchestratorHub {
     await Promise.allSettled([...this.delivering.values()]);
   }
 
-  subscribe(listener: (orchestratorId: string, watches: WatchView[]) => void) {
+  subscribe(listener: (watcherId: string, watches: WatchView[]) => void) {
     this.emitter.on('watches', listener);
     return () => this.emitter.off('watches', listener);
   }
 
-  /** Every active watch grouped by orchestrator, for WebSocket initial sync. */
+  /** Every active watch grouped by watching Agent, for WebSocket initial sync. */
   all(): Array<[string, WatchView[]]> {
-    const byOrchestrator = new Map<string, WatchView[]>();
+    const byWatcher = new Map<string, WatchView[]>();
     for (const watch of this.watches.values()) {
-      const list = byOrchestrator.get(watch.orchestratorId) ?? [];
+      const list = byWatcher.get(watch.watcherId) ?? [];
       list.push(this.viewOf(watch));
-      byOrchestrator.set(watch.orchestratorId, list);
+      byWatcher.set(watch.watcherId, list);
     }
-    return [...byOrchestrator.entries()];
+    return [...byWatcher.entries()];
   }
 
-  listFor(orchestratorId: string): WatchView[] {
+  listFor(watcherId: string): WatchView[] {
     const items: WatchView[] = [];
     for (const watch of this.watches.values())
-      if (watch.orchestratorId === orchestratorId) items.push(this.viewOf(watch));
+      if (watch.watcherId === watcherId) items.push(this.viewOf(watch));
     return items.sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  /** Register (or update) a one-shot watch for `targetId` owned by `orchestratorId`. */
-  watch(orchestratorId: string, targetId: string, options: {group?: string; label?: string} = {}): WatchView {
-    if (orchestratorId === targetId)
-      throw Object.assign(new Error('An orchestrator cannot watch itself'), {code: 'INVALID_REQUEST'});
-    const orchestrator = this.options.agents.get(orchestratorId).record;
-    if (orchestrator.profile !== 'orchestrator')
-      throw Object.assign(new Error('Only orchestrator Agents can register completion watches'), {
+  /** Register (or update) a one-shot watch for `targetId` owned by `watcherId`. */
+  watch(watcherId: string, targetId: string, options: {group?: string; label?: string} = {}): WatchView {
+    if (watcherId === targetId)
+      throw Object.assign(new Error('An agent cannot watch itself'), {code: 'INVALID_REQUEST'});
+    const watcher = this.options.agents.get(watcherId).record;
+    if (!watcher.crossAgent)
+      throw Object.assign(new Error('Only agents with cross-agent communication on can watch other agents'), {
         code: 'INVALID_REQUEST'
       });
     this.options.agents.get(targetId); // Validates target exists.
     const group = options.group?.trim() || undefined;
     const label = options.label?.trim() || undefined;
-    // Deduplicate an existing unsettled watch for the same (orchestrator, target) pair.
+    // Deduplicate an existing unsettled watch for the same (watcher, target) pair.
     for (const existing of this.watches.values()) {
-      if (existing.orchestratorId === orchestratorId && existing.targetId === targetId && !existing.settled) {
+      if (existing.watcherId === watcherId && existing.targetId === targetId && !existing.settled) {
         existing.group = group ?? existing.group;
         existing.label = label ?? existing.label;
         existing.notifiedDialog = false;
-        this.emitWatches(orchestratorId);
+        this.emitWatches(watcherId);
         return this.viewOf(existing);
       }
     }
-    const watch: OrchestratorWatch = {
+    const watch: CompletionWatch = {
       id: randomUUID(),
-      orchestratorId,
+      watcherId,
       targetId,
       group,
       label,
@@ -167,32 +167,32 @@ export class OrchestratorHub {
     };
     this.watches.set(watch.id, watch);
     this.notifyExistingDialogs(watch);
-    this.emitWatches(orchestratorId);
+    this.emitWatches(watcherId);
     return this.viewOf(watch);
   }
 
   /** If the target already entered `waiting_for_user` before the watch was added, surface that dialog now. */
-  private notifyExistingDialogs(watch: OrchestratorWatch) {
+  private notifyExistingDialogs(watch: CompletionWatch) {
     try {
       const snapshot = this.options.agents.snapshotState(watch.targetId);
       const pendingDialog = snapshot.activity.dialogs[0];
       if (snapshot.status === 'waiting_for_user' && pendingDialog && !watch.notifiedDialog) {
         watch.notifiedDialog = true;
         this.enqueueResult(
-          watch.orchestratorId,
+          watch.watcherId,
           this.buildResult(watch, 'waiting_for_user', undefined, pendingDialog.title)
         );
       }
     } catch {}
   }
 
-  /** Cancel one watch (by watchId or targetId) or all watches for an orchestrator. */
-  unwatch(orchestratorId: string, targetOrWatchId?: string): number {
+  /** Cancel one watch (by watchId or targetId) or all watches of a watching Agent. */
+  unwatch(watcherId: string, targetOrWatchId?: string): number {
     let removed = 0;
     const removedWatchIds = new Set<string>();
     const removedTargets = new Set<string>();
     for (const [id, watch] of [...this.watches.entries()]) {
-      if (watch.orchestratorId !== orchestratorId) continue;
+      if (watch.watcherId !== watcherId) continue;
       if (targetOrWatchId && id !== targetOrWatchId && watch.targetId !== targetOrWatchId) continue;
       this.watches.delete(id);
       removedWatchIds.add(id);
@@ -200,13 +200,13 @@ export class OrchestratorHub {
       removed++;
     }
     if (!targetOrWatchId) {
-      this.pending.delete(orchestratorId);
-      this.deliveryRetries.delete(orchestratorId);
-      const timer = this.timers.get(orchestratorId);
+      this.pending.delete(watcherId);
+      this.deliveryRetries.delete(watcherId);
+      const timer = this.timers.get(watcherId);
       if (timer) clearTimeout(timer);
-      this.timers.delete(orchestratorId);
+      this.timers.delete(watcherId);
     } else {
-      const queued = this.pending.get(orchestratorId);
+      const queued = this.pending.get(watcherId);
       if (queued?.length) {
         const remaining = queued.filter(
           item =>
@@ -215,35 +215,35 @@ export class OrchestratorHub {
             !removedTargets.has(item.targetId) &&
             item.targetId !== targetOrWatchId
         );
-        if (remaining.length) this.pending.set(orchestratorId, remaining);
-        else this.pending.delete(orchestratorId);
+        if (remaining.length) this.pending.set(watcherId, remaining);
+        else this.pending.delete(watcherId);
       }
       // Removing a member of a group may unblock the rest of the group if everyone left is already settled.
-      this.flushReadyGroups(orchestratorId);
+      this.flushReadyGroups(watcherId);
     }
-    if (removed) this.emitWatches(orchestratorId);
+    if (removed) this.emitWatches(watcherId);
     return removed;
   }
 
   /** Clean up watches when an Agent is stopped or archived. */
   handleAgentRemoved(agentId: string) {
-    // 1. If the removed Agent was an orchestrator, drop everything it was watching.
+    // 1. If the removed Agent was watching others, drop everything it was watching.
     this.unwatch(agentId);
     // 2. If it was being watched, report it as stopped.
     const affected = new Set<string>();
     for (const watch of [...this.watches.values()]) {
       if (watch.targetId !== agentId || watch.settled) continue;
-      affected.add(watch.orchestratorId);
+      affected.add(watch.watcherId);
       this.recordOutcome(watch, 'stopped', undefined, 'Agent was archived or removed');
     }
-    for (const orchestratorId of affected) this.emitWatches(orchestratorId);
+    for (const watcherId of affected) this.emitWatches(watcherId);
   }
 
-  private viewOf(watch: OrchestratorWatch): WatchView {
+  private viewOf(watch: CompletionWatch): WatchView {
     const target = this.safeRecord(watch.targetId);
     return {
       id: watch.id,
-      orchestratorId: watch.orchestratorId,
+      watcherId: watch.watcherId,
       targetId: watch.targetId,
       targetName: target?.sessionName,
       targetStatus: target?.status ?? 'removed',
@@ -265,27 +265,27 @@ export class OrchestratorHub {
     }
   }
 
-  private emitWatches(orchestratorId: string) {
-    if (!this.closed) this.emitter.emit('watches', orchestratorId, this.listFor(orchestratorId));
+  private emitWatches(watcherId: string) {
+    if (!this.closed) this.emitter.emit('watches', watcherId, this.listFor(watcherId));
   }
 
   private onAgentEvent(agentId: string, status: string, event: AgentEvent) {
     if (this.closed) return;
 
-    // When an orchestrator finishes its own turn, its dispatch loop is closed: evaluate any grouped
+    // When a watching Agent finishes its own turn, its dispatch loop is closed: evaluate any grouped
     // barriers that settled while it was still creating siblings, and deliver queued notices.
     if (event.type === 'agent_settled') {
       const record = this.safeRecord(agentId);
-      if (record?.profile === 'orchestrator') {
+      if (record?.crossAgent) {
         this.flushReadyGroups(agentId);
         if (this.pending.get(agentId)?.length) this.scheduleDelivery(agentId, 200);
       }
     }
 
-    // If an orchestrator was unloaded, clear its active watches so background workers don't silently restart it.
+    // If a watching Agent was unloaded, clear its active watches so background workers don't silently restart it.
     if (event.type === 'agent_unloaded') {
       const record = this.safeRecord(agentId);
-      if (record?.profile === 'orchestrator') this.unwatch(agentId);
+      if (record?.crossAgent) this.unwatch(agentId);
     }
 
     // Check if any active watch targets this Agent. Never cache replies for unwatched Agents so
@@ -327,10 +327,7 @@ export class OrchestratorHub {
       for (const watch of matching) {
         if (watch.notifiedDialog) continue;
         watch.notifiedDialog = true;
-        this.enqueueResult(
-          watch.orchestratorId,
-          this.buildResult(watch, 'waiting_for_user', undefined, title)
-        );
+        this.enqueueResult(watch.watcherId, this.buildResult(watch, 'waiting_for_user', undefined, title));
       }
       return;
     }
@@ -372,21 +369,21 @@ export class OrchestratorHub {
   }
 
   private completeWatches(
-    matching: OrchestratorWatch[],
+    matching: CompletionWatch[],
     outcome: WatchOutcome,
     summary?: string,
     error?: string
   ) {
     const affected = new Set<string>();
     for (const watch of matching) {
-      affected.add(watch.orchestratorId);
+      affected.add(watch.watcherId);
       this.recordOutcome(watch, outcome, summary, error);
     }
-    for (const orchestratorId of affected) this.emitWatches(orchestratorId);
+    for (const watcherId of affected) this.emitWatches(watcherId);
   }
 
   private buildResult(
-    watch: OrchestratorWatch,
+    watch: CompletionWatch,
     outcome: WatchOutcome,
     summary?: string,
     error?: string
@@ -406,25 +403,25 @@ export class OrchestratorHub {
     };
   }
 
-  private recordOutcome(watch: OrchestratorWatch, outcome: WatchOutcome, summary?: string, error?: string) {
+  private recordOutcome(watch: CompletionWatch, outcome: WatchOutcome, summary?: string, error?: string) {
     const result = this.buildResult(watch, outcome, summary, error);
     if (!watch.group) {
       this.watches.delete(watch.id);
-      this.enqueueResult(watch.orchestratorId, result);
+      this.enqueueResult(watch.watcherId, result);
       return;
     }
     watch.settled = result;
-    this.flushReadyGroups(watch.orchestratorId);
+    this.flushReadyGroups(watch.watcherId);
   }
 
-  private flushReadyGroups(orchestratorId: string) {
-    // Keep group membership open while the orchestrator is still streaming its own turn so a fast
+  private flushReadyGroups(watcherId: string) {
+    // Keep group membership open while the watching Agent is still streaming its own turn so a fast
     // worker (e.g. an immediate API error) cannot close the group before sibling watches are added.
-    const orchestrator = this.safeRecord(orchestratorId);
-    if (orchestrator && BUSY_STATUSES.has(orchestrator.status)) return;
-    const groups = new Map<string, OrchestratorWatch[]>();
+    const watcher = this.safeRecord(watcherId);
+    if (watcher && BUSY_STATUSES.has(watcher.status)) return;
+    const groups = new Map<string, CompletionWatch[]>();
     for (const watch of this.watches.values()) {
-      if (watch.orchestratorId !== orchestratorId || !watch.group) continue;
+      if (watch.watcherId !== watcherId || !watch.group) continue;
       const list = groups.get(watch.group) ?? [];
       list.push(watch);
       groups.set(watch.group, list);
@@ -434,77 +431,77 @@ export class OrchestratorHub {
       if (!members.every(member => member.settled)) continue;
       for (const member of members) {
         this.watches.delete(member.id);
-        this.enqueueResult(orchestratorId, member.settled!);
+        this.enqueueResult(watcherId, member.settled!);
         flushed = true;
       }
     }
-    if (flushed) this.emitWatches(orchestratorId);
+    if (flushed) this.emitWatches(watcherId);
   }
 
-  private enqueueResult(orchestratorId: string, result: WatchResult) {
-    const queue = this.pending.get(orchestratorId) ?? [];
+  private enqueueResult(watcherId: string, result: WatchResult) {
+    const queue = this.pending.get(watcherId) ?? [];
     queue.push(result);
-    this.pending.set(orchestratorId, queue);
-    this.scheduleDelivery(orchestratorId, this.debounceMs);
+    this.pending.set(watcherId, queue);
+    this.scheduleDelivery(watcherId, this.debounceMs);
   }
 
-  private scheduleDelivery(orchestratorId: string, delayMs: number) {
+  private scheduleDelivery(watcherId: string, delayMs: number) {
     if (this.closed) return;
-    const existing = this.timers.get(orchestratorId);
+    const existing = this.timers.get(watcherId);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
-      this.timers.delete(orchestratorId);
-      void this.enqueueDelivery(orchestratorId);
+      this.timers.delete(watcherId);
+      void this.enqueueDelivery(watcherId);
     }, delayMs);
     timer.unref?.();
-    this.timers.set(orchestratorId, timer);
+    this.timers.set(watcherId, timer);
   }
 
-  private enqueueDelivery(orchestratorId: string) {
-    const previous = this.delivering.get(orchestratorId) ?? Promise.resolve();
-    const job = previous.catch(() => {}).then(() => this.deliver(orchestratorId));
+  private enqueueDelivery(watcherId: string) {
+    const previous = this.delivering.get(watcherId) ?? Promise.resolve();
+    const job = previous.catch(() => {}).then(() => this.deliver(watcherId));
     const tracked = job.finally(() => {
-      if (this.delivering.get(orchestratorId) === tracked) this.delivering.delete(orchestratorId);
+      if (this.delivering.get(watcherId) === tracked) this.delivering.delete(watcherId);
     });
-    this.delivering.set(orchestratorId, tracked);
+    this.delivering.set(watcherId, tracked);
     return tracked;
   }
 
-  private async deliver(orchestratorId: string) {
+  private async deliver(watcherId: string) {
     if (this.closed) return;
-    const items = this.pending.get(orchestratorId);
+    const items = this.pending.get(watcherId);
     if (!items?.length) return;
-    const orchestrator = this.safeRecord(orchestratorId);
-    if (!orchestrator || orchestrator.status === 'stopped' || orchestrator.status === 'unloaded') {
-      this.pending.delete(orchestratorId);
+    const watcher = this.safeRecord(watcherId);
+    if (!watcher || watcher.status === 'stopped' || watcher.status === 'unloaded') {
+      this.pending.delete(watcherId);
       return;
     }
-    // Wait until the orchestrator finishes its own current turn rather than racing with its active tool loop.
-    if (BUSY_STATUSES.has(orchestrator.status)) {
+    // Wait until the watching Agent finishes its own current turn rather than racing with its active tool loop.
+    if (BUSY_STATUSES.has(watcher.status)) {
       return;
     }
     const batch = items.splice(0);
-    if (!items.length) this.pending.delete(orchestratorId);
-    const remaining = this.listFor(orchestratorId);
+    if (!items.length) this.pending.delete(watcherId);
+    const remaining = this.listFor(watcherId);
     const message = formatNotification(batch, remaining);
     try {
-      await this.options.agents.submitCommand(orchestratorId, 'prompt', message);
-      this.deliveryRetries.delete(orchestratorId);
+      await this.options.agents.submitCommand(watcherId, 'prompt', message);
+      this.deliveryRetries.delete(watcherId);
     } catch (error) {
       const code = (error as {code?: string}).code;
       const errMsg = error instanceof Error ? error.message : String(error);
-      const retries = this.deliveryRetries.get(orchestratorId) ?? 0;
+      const retries = this.deliveryRetries.get(watcherId) ?? 0;
       if ((code === 'SESSION_BUSY' || code === 'AGENT_BUSY') && retries < 3) {
-        this.deliveryRetries.set(orchestratorId, retries + 1);
-        const current = this.pending.get(orchestratorId) ?? [];
-        this.pending.set(orchestratorId, [...batch, ...current]);
-        this.scheduleDelivery(orchestratorId, Math.max(this.debounceMs, 500));
+        this.deliveryRetries.set(watcherId, retries + 1);
+        const current = this.pending.get(watcherId) ?? [];
+        this.pending.set(watcherId, [...batch, ...current]);
+        this.scheduleDelivery(watcherId, Math.max(this.debounceMs, 500));
         return;
       }
-      this.deliveryRetries.delete(orchestratorId);
-      this.options.log?.(`Orchestrator notification delivery to ${orchestratorId} failed: ${errMsg}`);
+      this.deliveryRetries.delete(watcherId);
+      this.options.log?.(`Completion notification delivery to ${watcherId} failed: ${errMsg}`);
       this.options.agents.notify(
-        orchestratorId,
+        watcherId,
         `子 Agent 完成通知未能自动送达（${batch.map(b => b.targetName || b.targetId).join(', ')}）：${errMsg}`,
         'error'
       );
