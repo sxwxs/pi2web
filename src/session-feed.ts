@@ -5,7 +5,7 @@ import {buildTimeline, contentText, pageTimeline, type TimelineEntry, type Timel
 export type TimelineSource = {sessionId: string; leafId: string | null; entries(): TimelineEntry[]};
 
 /**
- * Messages for clients viewing one Agent in detail. A client starts from snapshot(), taken
+ * Messages for clients viewing one session in detail. A client starts from snapshot(), taken
  * synchronously when it subscribes, so every message after it is new to the client and needs
  * no numbering: items only ever append, and anything else is a reset.
  */

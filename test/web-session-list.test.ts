@@ -6,7 +6,7 @@ const read = (file: string) => readFileSync(new URL(`../web/${file}`, import.met
 const appSource = read('app.js');
 const listSource = appSource.slice(
   appSource.indexOf('  let listCards = new Map();'),
-  appSource.indexOf('  async function loadAgentContexts(')
+  appSource.indexOf('  async function loadSessionContexts(')
 );
 
 /** Just enough DOM for the list and its activity line; counts every element created and every move. */
@@ -108,8 +108,8 @@ const window: any = {};
 runInNewContext(read('activity-view.js'), {window, document});
 
 function setup() {
-  const agent = (id: string, at: number) => ({
-    agentId: id,
+  const session = (id: string, at: number) => ({
+    sessionKey: id,
     backendId: 'bk',
     status: 'idle',
     cwd: `/w/${id}`,
@@ -117,29 +117,29 @@ function setup() {
     lastActiveAt: new Date(at).toISOString()
   });
   const elements: Record<string, Element> = {
-    agents: new Element(),
-    agentListCount: new Element(),
-    loadMoreAgents: new Element(),
+    sessions: new Element(),
+    sessionListCount: new Element(),
+    loadMoreSessions: new Element(),
     clearSessionFilter: new Element()
   };
   const state: any = {
-    agents: [agent('a', 3000), agent('b', 2000), agent('c', 1000)],
+    sessions: [session('a', 3000), session('b', 2000), session('c', 1000)],
     terminals: [],
     backendFilter: '',
     sessionFilter: '',
-    agentVisibleCount: 10,
+    sessionVisibleCount: 10,
     contexts: new Map(),
     advice: new Map(),
     unseen: new Map(),
     activities: new Map(),
-    selectedKind: 'agent',
-    agent: null,
+    selectedKind: 'session',
+    session: null,
     terminal: null
   };
   const bindings = new Map<string, {slot: number; color: string}>();
-  const selectAgent = vi.fn();
+  const selectSession = vi.fn();
   const highlight = {key: ''};
-  const api = runInNewContext(`${listSource}\n({renderAgentList, renderListItem, sessionEntries})`, {
+  const api = runInNewContext(`${listSource}\n({renderSessionList, renderListItem, sessionEntries})`, {
     state,
     shortcuts: {isCursor: (key: string) => key === highlight.key},
     $: (id: string) => elements[id],
@@ -148,43 +148,43 @@ function setup() {
     sessionKeyboard: {getBinding: (id: string) => bindings.get(id) ?? null},
     adviceSummary: () => ['💬', 'reply'],
     templateModeText: () => '',
-    agentLabel: (item: any) => item.sessionName,
-    agentSubtitle: (item: any) => item.cwd,
+    sessionLabel: (item: any) => item.sessionName,
+    sessionSubtitle: (item: any) => item.cwd,
     usageLevel: (usage: any) => (usage?.percent > 90 ? 'usage-danger' : ''),
     usageText: (usage: any) => `${usage?.percent ?? '?'}%`,
     costText: () => 'cost',
     activityView: window.ActivityView.createActivityView(() => 20_000),
     enableLongPressMenu: vi.fn(),
     showItemContextMenu: vi.fn(),
-    selectAgent,
+    selectSession,
     selectTerminal: vi.fn(),
     renderUnseenPanel: vi.fn()
   });
-  const list = elements.agents,
+  const list = elements.sessions,
     card = (id: string) => list.children.find(el => el.dataset.itemId === id)!,
     ids = () => list.children.map(el => el.dataset.itemId);
   const settled = () => {
     const before = {...dom};
     return () => ({created: dom.created - before.created, moves: dom.moves - before.moves});
   };
-  return {api, state, elements, list, card, ids, bindings, selectAgent, settled, highlight};
+  return {api, state, elements, list, card, ids, bindings, selectSession, settled, highlight};
 }
 
 describe('Agent list cards', () => {
   it('builds a card once; any later change only sets text, classes and visibility', () => {
     const h = setup();
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     const a = h.card('a'),
       elements = a.querySelectorAll('*'),
       changes = h.settled();
 
-    h.state.agents[0].status = 'streaming';
-    h.state.agents[0].sessionName = 'Renamed';
+    h.state.sessions[0].status = 'streaming';
+    h.state.sessions[0].sessionName = 'Renamed';
     h.state.contexts.set('a', {percent: 95});
     h.state.advice.set('a', {state: 'ready', outcome: 'needs_reply'});
     h.state.unseen.set('a', {settledAt: 1, outcome: 'completed', preview: 'done'});
     h.bindings.set('a', {slot: 2, color: '#FF0000'});
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(a.querySelector('.unseen-mark')!.hidden).toBe(false);
     expect(a.classList.contains('unseen')).toBe(true);
     h.state.activities.set('a', {
@@ -192,8 +192,8 @@ describe('Agent list cards', () => {
       phase: {kind: 'generating', since: 10_000},
       metrics: {turnStartedAt: 9_000, streamStartedAt: 10_000, estimatedTokens: 50, chars: 200}
     });
-    h.api.renderListItem('agent', 'a');
-    const line = a.querySelector('.agent-activity')!;
+    h.api.renderListItem('session', 'a');
+    const line = a.querySelector('.session-activity')!;
     expect(line.hidden).toBe(false);
     expect(line.querySelector('.activity-speed')!.hidden).toBe(false);
     h.state.activities.set('a', {
@@ -207,14 +207,14 @@ describe('Agent list cards', () => {
         ]
       }
     });
-    h.api.renderListItem('agent', 'a');
+    h.api.renderListItem('session', 'a');
 
     expect(changes()).toEqual({created: 0, moves: 0});
     expect(a.querySelectorAll('*')).toEqual(elements);
-    expect(a.className.split(' ')).toEqual(['agent', 'streaming', 'unseen']);
+    expect(a.className.split(' ')).toEqual(['session', 'streaming', 'unseen']);
     expect(a.querySelector('b')!.textContent).toBe('Renamed');
     expect(a.querySelector('.state-badge')!.textContent).toBe('streaming');
-    expect(a.querySelector('.agent-context')!.className).toBe('agent-context usage-danger');
+    expect(a.querySelector('.session-context')!.className).toBe('session-context usage-danger');
     expect(a.querySelector('.advice-mark')!.hidden).toBe(false);
     expect(a.querySelector('.key-binding')!.textContent).toBe('K3');
     expect(line.querySelector('.activity-text')!.textContent).toBe('🔧 bash: npm test');
@@ -222,7 +222,7 @@ describe('Agent list cards', () => {
     expect(line.textContent).toContain('+1');
 
     h.state.activities.delete('a');
-    h.api.renderListItem('agent', 'a');
+    h.api.renderListItem('session', 'a');
     expect(line.hidden).toBe(true);
     // A hidden line no longer ticks.
     expect(line.querySelectorAll('[data-since]')).toEqual([]);
@@ -231,57 +231,63 @@ describe('Agent list cards', () => {
 
   it('reorders by moving only the cards that are out of place', () => {
     const h = setup();
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     const [a, b, c] = h.list.children,
       changes = h.settled();
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(changes()).toEqual({created: 0, moves: 0});
 
-    h.state.agents[2].lastActiveAt = new Date(4000).toISOString();
+    h.state.sessions[2].lastActiveAt = new Date(4000).toISOString();
     // A change to one item never reorders the list.
-    h.api.renderListItem('agent', 'c');
+    h.api.renderListItem('session', 'c');
     expect(h.ids()).toEqual(['a', 'b', 'c']);
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(h.list.children).toEqual([c, a, b]);
     expect(changes()).toEqual({created: 0, moves: 1});
   });
 
   it('keeps cards while filtering or paging hides them, and drops them with their item', () => {
     const h = setup();
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     const c = h.card('c'),
       changes = h.settled();
-    h.state.agentVisibleCount = 2;
-    h.api.renderAgentList();
+    h.state.sessionVisibleCount = 2;
+    h.api.renderSessionList();
     expect(h.ids()).toEqual(['a', 'b']);
-    h.state.agentVisibleCount = 10;
-    h.api.renderAgentList();
+    h.state.sessionVisibleCount = 10;
+    h.api.renderSessionList();
     expect(h.card('c')).toBe(c);
     expect(changes().created).toBe(0);
 
-    h.state.agents = h.state.agents.filter((agent: any) => agent.agentId !== 'c');
-    h.api.renderAgentList();
-    h.state.agents.push({agentId: 'c', backendId: 'bk', status: 'idle', cwd: '/w/c', sessionName: 'Agent c'});
-    h.api.renderAgentList();
+    h.state.sessions = h.state.sessions.filter((session: any) => session.sessionKey !== 'c');
+    h.api.renderSessionList();
+    h.state.sessions.push({
+      sessionKey: 'c',
+      backendId: 'bk',
+      status: 'idle',
+      cwd: '/w/c',
+      sessionName: 'Agent c'
+    });
+    h.api.renderSessionList();
     expect(h.card('c')).not.toBe(c);
   });
 
   it('opens the current item after a refresh replaced the item objects', () => {
     const h = setup();
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     const el = h.card('a');
-    h.state.agents = h.state.agents.map((agent: any) => ({...agent}));
-    h.api.renderAgentList();
+    h.state.sessions = h.state.sessions.map((session: any) => ({...session}));
+    h.api.renderSessionList();
     expect(h.card('a')).toBe(el);
     el.onclick!();
-    expect(h.selectAgent).toHaveBeenCalledWith(h.state.agents[0]);
-    h.state.agent = h.state.agents[0];
-    h.api.renderAgentList();
+    expect(h.selectSession).toHaveBeenCalledWith(h.state.sessions[0]);
+    h.state.session = h.state.sessions[0];
+    h.api.renderSessionList();
     expect(el.className.split(' ')).toContain('selected');
   });
   it('lists sessions for the shortcuts in display order, before paging, and marks the highlighted card', () => {
     const h = setup();
-    h.state.agentVisibleCount = 2;
+    h.state.sessionVisibleCount = 2;
     h.state.terminals = [
       {
         terminalId: 't',
@@ -291,31 +297,28 @@ describe('Agent list cards', () => {
         lastActiveAt: new Date(2500).toISOString()
       }
     ];
-    expect(h.api.sessionEntries().map((entry: any) => entry.item.agentId ?? entry.item.terminalId)).toEqual([
-      'a',
-      't',
-      'b',
-      'c'
-    ]);
+    expect(
+      h.api.sessionEntries().map((entry: any) => entry.item.sessionKey ?? entry.item.terminalId)
+    ).toEqual(['a', 't', 'b', 'c']);
     h.state.backendFilter = 'bk';
-    expect(h.api.sessionEntries().map((entry: any) => entry.item.agentId)).toEqual(['a', 'b', 'c']);
-    h.api.renderAgentList();
+    expect(h.api.sessionEntries().map((entry: any) => entry.item.sessionKey)).toEqual(['a', 'b', 'c']);
+    h.api.renderSessionList();
     const b = h.card('b'),
       changes = h.settled();
-    h.highlight.key = 'agent:b';
-    h.api.renderListItem('agent', 'b');
+    h.highlight.key = 'session:b';
+    h.api.renderListItem('session', 'b');
     expect(b.className.split(' ')).toContain('cursor');
     h.highlight.key = '';
-    h.api.renderListItem('agent', 'b');
+    h.api.renderListItem('session', 'b');
     expect(b.className.split(' ')).not.toContain('cursor');
     expect(changes()).toEqual({created: 0, moves: 0});
   });
 
   it('filters all loaded sessions by title and path before paging, reusing cards and showing counts', () => {
     const h = setup();
-    h.state.agentVisibleCount = 1;
-    h.state.agents[2].cwd = 'C:\\src\\pi2web\\voice';
-    h.state.agents[2].sessionName = 'Voice Debug';
+    h.state.sessionVisibleCount = 1;
+    h.state.sessions[2].cwd = 'C:\\src\\pi2web\\voice';
+    h.state.sessions[2].sessionName = 'Voice Debug';
     h.state.terminals = [
       {
         terminalId: 't1',
@@ -326,34 +329,34 @@ describe('Agent list cards', () => {
         lastActiveAt: new Date(500).toISOString()
       }
     ];
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(h.ids()).toEqual(['a']);
     expect(h.elements.clearSessionFilter.hidden).toBe(true);
 
     // Matches past the first page, case-insensitive, slash-normalized, and multi-token across title + path.
     h.state.sessionFilter = 'src/pi2web debug';
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(h.ids()).toEqual(['c']);
-    expect(h.elements.agentListCount.textContent).toBe('匹配 1 / 1（共 4）');
+    expect(h.elements.sessionListCount.textContent).toBe('匹配 1 / 1（共 4）');
     expect(h.elements.clearSessionFilter.hidden).toBe(false);
     expect(h.api.sessionEntries({applyFilter: false})).toHaveLength(4);
 
     // Matches terminals by title or path too, and reuses existing cards when the filter clears.
     const cCard = h.card('c');
     h.state.sessionFilter = 'shell tools';
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(h.ids()).toEqual(['t1']);
 
     // Empty match shows a placeholder without dropping cached cards.
     h.state.sessionFilter = 'nonexistent';
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(h.list.children).toHaveLength(1);
-    expect(h.list.children[0].className).toBe('agent-empty');
-    expect(h.elements.agentListCount.textContent).toBe('匹配 0 / 0（共 4）');
+    expect(h.list.children[0].className).toBe('session-empty');
+    expect(h.elements.sessionListCount.textContent).toBe('匹配 0 / 0（共 4）');
 
     h.state.sessionFilter = 'voice';
     const changes = h.settled();
-    h.api.renderAgentList();
+    h.api.renderSessionList();
     expect(h.card('c')).toBe(cCard);
     expect(changes().created).toBe(0);
   });

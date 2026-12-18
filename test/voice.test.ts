@@ -87,12 +87,12 @@ describe('voice manager', () => {
         throw new Error('must not speak');
       }
     );
-    manager.handleAgentEvent('agent-1', {
+    manager.handleAgentEvent('session-1', {
       type: 'message_end',
       message: {role: 'assistant', content: [{type: 'text', text: '部分结果'}]}
     });
     // Pi 0.99+ marks cancelled runs as aborted; their partial output is not worth announcing.
-    manager.handleAgentEvent('agent-1', {type: 'agent_settled', aborted: true});
+    manager.handleAgentEvent('session-1', {type: 'agent_settled', aborted: true});
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(called).toBe(false);
     manager.close();
@@ -135,8 +135,8 @@ describe('voice manager', () => {
       fetcher
     );
     const events: any[] = [];
-    manager.subscribe((_agent, event) => events.push(event));
-    await manager.announce('agent-1', {
+    manager.subscribe((_session, event) => events.push(event));
+    await manager.announce('session-1', {
       userPrompt: 'Fix the login tests.',
       finalOutput: 'Changed files and tests passed.',
       setSessionName: name => {
@@ -202,8 +202,8 @@ describe('voice manager', () => {
       fetcher
     );
     await Promise.all([
-      manager.announce('agent-1', {userPrompt: 'one', finalOutput: '第一项完成。', sessionName: '项目一'}),
-      manager.announce('agent-2', {userPrompt: 'two', finalOutput: '第二项完成。', sessionName: '项目二'})
+      manager.announce('session-1', {userPrompt: 'one', finalOutput: '第一项完成。', sessionName: '项目一'}),
+      manager.announce('session-2', {userPrompt: 'two', finalOutput: '第二项完成。', sessionName: '项目二'})
     ]);
     expect(maxActiveSpeech).toBe(1);
     expect(spoken).toEqual(['会话项目一已完成：第一项完成。', '会话项目二已完成：第二项完成。']);
@@ -239,8 +239,8 @@ describe('voice manager', () => {
       fetcher
     );
     const events: any[] = [];
-    manager.subscribe((_agent, event) => events.push(event));
-    await manager.announce('agent-1', 'done');
+    manager.subscribe((_session, event) => events.push(event));
+    await manager.announce('session-1', 'done');
     expect(speechRequest.response_format).toBe('mp3');
     expect(events[0]).toMatchObject({type: 'voice_start', encoding: 'mp3'});
     expect(events.find(event => event.type === 'voice_audio_chunk')).toMatchObject({
@@ -293,15 +293,15 @@ describe('voice manager', () => {
       summaryModel: 'gpt-5'
     };
     const plain = new VoiceManager(base, fetcher);
-    await plain.announce('agent-1', 'done');
+    await plain.announce('session-1', 'done');
     expect(bodies).toHaveLength(1);
     expect('temperature' in bodies[0]).toBe(false);
     expect('max_tokens' in bodies[0]).toBe(false);
 
     const configured = new VoiceManager({...base, summaryTemperature: 0.2, maxOutputTokens: 2000}, fetcher);
     const events: any[] = [];
-    configured.subscribe((_agent, event) => events.push(event));
-    await configured.announce('agent-2', 'done');
+    configured.subscribe((_session, event) => events.push(event));
+    await configured.announce('session-2', 'done');
     expect(events.at(-1)).toMatchObject({type: 'voice_end', summary: '已完成。'});
     expect(events.some(event => event.type === 'voice_error')).toBe(false);
     expect(
@@ -313,7 +313,7 @@ describe('voice manager', () => {
       [false, true, false],
       [false, false, true]
     ]);
-    await configured.announce('agent-2', 'done again');
+    await configured.announce('session-2', 'done again');
     expect(bodies).toHaveLength(5);
     expect('temperature' in bodies[4]).toBe(false);
     expect(bodies[4].max_completion_tokens).toBe(2000);

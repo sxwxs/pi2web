@@ -7,7 +7,7 @@
    * Shortcuts work in Normal mode, i.e. while the focus is not in something you type into: the
    * composer, any other field or select, or the Terminal. Esc leaves a field, `i` enters the composer.
    * Normal mode has two sides, each with a highlight of its own: the session list (j/k move the cursor,
-   * Enter opens its session) and the open Agent's transcript (j/k move between blocks, Enter folds or
+   * Enter opens its session) and the open session's transcript (j/k move between blocks, Enter folds or
    * unfolds one). Opening a session goes to its transcript; h and l switch sides.
    *
    * KEYMAP is the single source of truth: dispatch and the `?` help both read it. The app is reached
@@ -96,15 +96,15 @@
     {group: '输入', keys: ['@'], action: 'mention', text: '在输入框末尾输入 @，引用文件'},
     {group: '输入', keys: ['t'], action: 'library', text: '打开提示词模板 / 历史'},
     {
-      group: 'Agent',
+      group: 'Session',
       pane: 'list',
       keys: ['y'],
       action: 'copy',
       text: '复制最新一段 Agent 输出（Markdown 原文）'
     },
-    {group: 'Agent', keys: ['p'], action: 'pause', text: '安全暂停 / 取消暂停'},
-    {group: 'Agent', keys: ['Q'], action: 'abort', text: 'Abort 当前运行（1.5 秒内连按两次）'},
-    {group: 'Agent', keys: ['m'], action: 'model', text: '模型设置'},
+    {group: 'Session', keys: ['p'], action: 'pause', text: '安全暂停 / 取消暂停'},
+    {group: 'Session', keys: ['Q'], action: 'abort', text: 'Abort 当前运行（1.5 秒内连按两次）'},
+    {group: 'Session', keys: ['m'], action: 'model', text: '模型设置'},
     {group: '消息', keys: ['d'], action: 'pageDown', repeat: true, text: '向下滚动半页'},
     {group: '消息', keys: ['u'], action: 'pageUp', repeat: true, text: '向上滚动半页'},
     {group: '消息', keys: ['G'], action: 'bottom', text: '跳到最新输出并继续跟随，焦点移到最新的 block'},
@@ -245,7 +245,7 @@
    *   openSlot(slot)        open the session bound to keyboard key `slot` (0-5)
    *   bind(entry), unbind(entry)   keyboard key binding of a session
    *   toggleVoice()         start / stop dictation
-   *   latestOutput()        newest finished Agent text in the loaded transcript → {text, streaming} | null
+   *   latestOutput()        newest finished assistant text in the loaded transcript → {text, streaming} | null
    *   blocks()              the transcript's blocks in page order: its cards, and those of open activity groups
    *   following()           whether the transcript follows new output
    *   blockText(block)      the text `y` copies from a block; rejects with the reason it has none
@@ -285,11 +285,11 @@
     doc.body.append(chip);
 
     const inTerminal = el => !!el && !!$('terminalView')?.contains(el);
-    const agentView = () => !!$('prompt') && !$('prompt').hidden;
+    const sessionView = () => !!$('prompt') && !$('prompt').hidden;
     const terminalView = () => !!$('terminalView') && !$('terminalView').hidden;
     const openDialog = () => doc.querySelector('dialog[open]');
-    /** The transcript side exists only while an Agent is shown; otherwise keys go to the list. */
-    const activePane = () => (pane === 'transcript' && agentView() ? 'transcript' : 'list');
+    /** The transcript side exists only while a session is shown; otherwise keys go to the list. */
+    const activePane = () => (pane === 'transcript' && sessionView() ? 'transcript' : 'list');
 
     function updateMode() {
       let text = '',
@@ -403,9 +403,9 @@
       updateMode();
     }
     function focusTranscript() {
-      if (!agentView())
+      if (!sessionView())
         return host.toast(
-          terminalView() ? 'Terminal 没有对话；按 i 进入 Terminal' : '右侧还没有打开的 Agent'
+          terminalView() ? 'Terminal 没有对话；按 i 进入 Terminal' : '右侧还没有打开的 Session'
         );
       pane = 'transcript';
       setCursor(cursor, false);
@@ -464,7 +464,7 @@
       revealBlock(next);
     }
     function toggleBlock() {
-      if (!requireAgentView('展开')) return;
+      if (!requireSessionView('展开')) return;
       const el = syncBlock();
       if (!el) return host.toast('对话里还没有内容');
       // The focus stays on a block you fold or unfold, e.g. not moving into an activity group just opened.
@@ -485,13 +485,13 @@
     /** Press an existing button, if the current view has it. */
     function press(id, what) {
       const button = $(id);
-      if (!button || button.closest('[hidden]')) return host.toast(`${what}：请先打开一个 Agent`);
+      if (!button || button.closest('[hidden]')) return host.toast(`${what}：请先打开一个 Session`);
       if (button.disabled) return host.toast(`${what}当前不可用`);
       button.click();
     }
-    function requireAgentView(what) {
-      if (agentView()) return true;
-      host.toast(`${what}：请先打开一个 Agent`);
+    function requireSessionView(what) {
+      if (sessionView()) return true;
+      host.toast(`${what}：请先打开一个 Session`);
       return false;
     }
     /** Focus the composer with the caret at the end, then type `text` there as if typed. */
@@ -510,7 +510,7 @@
       box.scrollBy({top: (direction * box.clientHeight) / 2});
     }
     async function copy() {
-      if (!requireAgentView('复制')) return;
+      if (!requireSessionView('复制')) return;
       const output = await host.latestOutput();
       if (!output?.text) return host.toast('已加载的消息里没有 Agent 输出');
       const copied = await copyText(output.text, doc, nav);
@@ -605,21 +605,21 @@
         return entry ? host.unbind(entry) : host.toast('请先用 j/k 高亮一个 Session');
       },
       voice: () => {
-        if (!requireAgentView('语音输入')) return;
+        if (!requireSessionView('语音输入')) return;
         if ($('voiceInput')?.disabled) return host.toast('语音输入正在处理，请稍候');
         return host.toggleVoice();
       },
       send: () => {
-        if (!requireAgentView('发送')) return;
+        if (!requireSessionView('发送')) return;
         if (!$('input').value.trim()) return host.toast('输入框为空');
         $('prompt').requestSubmit();
       },
       insert: () => {
         if (terminalView()) return host.focusTerminal();
-        if (requireAgentView('输入')) typeIntoComposer();
+        if (requireSessionView('输入')) typeIntoComposer();
       },
       command: () => {
-        if (!requireAgentView('命令')) return;
+        if (!requireSessionView('命令')) return;
         const input = $('input');
         if (input.value.trim()) {
           typeIntoComposer();
@@ -629,17 +629,17 @@
         typeIntoComposer('/');
       },
       mention: () => {
-        if (!requireAgentView('引用文件')) return;
+        if (!requireSessionView('引用文件')) return;
         const value = $('input').value;
         typeIntoComposer(`${value && !/\s$/.test(value) ? ' ' : ''}@`);
       },
-      library: () => requireAgentView('模板') && $('libraryToggle').click(),
+      library: () => requireSessionView('模板') && $('libraryToggle').click(),
       undo: () => press('undo', 'Undo'),
       copy,
       pause: () => press('safePause', '安全暂停'),
       abort: () => {
         const button = $('abort');
-        if (!button || button.closest('[hidden]')) return host.toast('Abort：请先打开一个 Agent');
+        if (!button || button.closest('[hidden]')) return host.toast('Abort：请先打开一个 Session');
         if (now() < abortArmedUntil) {
           abortArmedUntil = 0;
           return press('abort', 'Abort');
@@ -665,7 +665,7 @@
       help: toggleHelp,
       config: () => $('openConfig')?.click(),
       escape: () => {
-        for (const id of ['contextMenu', 'agentContextMenu']) if ($(id)) $(id).hidden = true;
+        for (const id of ['contextMenu', 'sessionContextMenu']) if ($(id)) $(id).hidden = true;
         abortArmedUntil = 0;
         setCursor(cursor, false);
       }

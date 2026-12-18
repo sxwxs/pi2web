@@ -253,7 +253,7 @@ describe('authenticated voice correction API', () => {
     expect(saved.body.data.settings.includeContext).toBe(true);
     expect(JSON.stringify(saved.body)).not.toContain('secret');
     expect((await call('POST', {text: '原文'})).body.data.original).toBe('原文');
-    expect(server.agents.list()).toEqual([]);
+    expect(server.sessions.list()).toEqual([]);
     expect((await call('POST', {text: '字'.repeat(20_001)})).status).toBe(413);
     const status = (await fetch(base + '/api/v1/system/status', {
       headers: {authorization: `Bearer ${token}`}

@@ -9,7 +9,7 @@ export const defaultDataDir = () => process.env.PI2WEB_DIR || path.join(homedir(
 export const METADATA_DB_FILE = 'pi2web.db';
 /** Shareable Agent templates: one Markdown file per template, see `agent-templates.ts`. */
 export const AGENT_TEMPLATES_DIR = 'agent-templates';
-/** Per-task run history and working directories for scheduled Agents. */
+/** Per-task run history and working directories for scheduled sessions. */
 export const SCHEDULES_DIR = 'schedules';
-/** Session files of the separate sessions that report finished Agents by phone ("来电汇报"). */
+/** Session files of the separate sessions that report finished sessions by phone ("来电汇报"). */
 export const CALLS_DIR = 'calls';

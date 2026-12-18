@@ -72,10 +72,10 @@ function harness({
     }
   }
   const state: any = {
-    agent: remote ? {agentId: 'b:remote', backendId: 'b'} : {agentId: 'a:one', backendId: 'a'},
+    session: remote ? {sessionKey: 'b:remote', backendId: 'b'} : {sessionKey: 'a:one', backendId: 'a'},
     voiceStream: null,
     voiceSttEnabled: true,
-    selectedKind: 'agent'
+    selectedKind: 'session'
   };
   const toast = vi.fn(),
     prompt = vi.fn();
@@ -92,10 +92,10 @@ function harness({
   const api = runInNewContext(
     `${voiceStatus}
     ${section('  function updateSottoDraft(', '  async function transcribeVoice(')}
-    ${section('  function cancelVoiceRecording(', '  function clearAgentSelection(')}
-    ${section('  const handledDrafts = new Set()', '  function handleAgentEvent(')}
-    ${section('  async function navigateAgent(', '  const performanceTime =')}
-    ({startSottoStream, stopSottoStream, finishSottoStream, toggleVoiceInput, cancelVoiceRecording, applyVoiceStatus, updateVoiceAvailability, handleDraftEvent, navigateAgent})`,
+    ${section('  function cancelVoiceRecording(', '  function clearSessionSelection(')}
+    ${section('  const handledDrafts = new Set()', '  function handleSessionEvent(')}
+    ${section('  async function navigateSession(', '  const performanceTime =')}
+    ({startSottoStream, stopSottoStream, finishSottoStream, toggleVoiceInput, cancelVoiceRecording, applyVoiceStatus, updateVoiceAvailability, handleDraftEvent, navigateSession})`,
     {
       state,
       location: {origin: backend.base},
@@ -112,8 +112,8 @@ function harness({
       AudioWorkletNode,
       WebSocket,
       toast,
-      postAgent: prompt,
-      selectAgent: vi.fn(async () => {}),
+      postSession: prompt,
+      selectSession: vi.fn(async () => {}),
       agentCalls,
       setTimeout,
       clearTimeout
@@ -176,14 +176,14 @@ describe('Web Sotto input', () => {
     const starting = h.api.startSottoStream();
     await vi.waitFor(() => expect(h.contexts).toHaveLength(1));
     // Selecting another Agent while the microphone starts does not cancel it either.
-    h.state.agent = {agentId: 'a:two', backendId: 'a'};
+    h.state.session = {sessionKey: 'a:two', backendId: 'a'};
     moduleLoad.resolve();
     await starting;
     h.message({type: 'ready'});
     const voice = h.state.voiceStream;
     expect(voice.phase).toBe('recording');
     h.message({type: 'final', segment: 0, text: '第一句'});
-    h.state.agent = {agentId: 'a:three', backendId: 'a'};
+    h.state.session = {sessionKey: 'a:three', backendId: 'a'};
     h.message({type: 'partial', segment: 1, text: '第二句'});
     expect(h.input.value).toBe('draft 第一句 第二句');
     expect(correction.observe).toHaveBeenLastCalledWith(voice, '第一句 第二句');
@@ -196,7 +196,7 @@ describe('Web Sotto input', () => {
     expect(correction.clear).not.toHaveBeenCalled();
     expect(h.toast).not.toHaveBeenCalled();
     // The context for correction stays with the Agent where dictation started.
-    expect(voice.agentId).toBe('a:one');
+    expect(voice.sessionKey).toBe('a:one');
   });
 
   it('keeps dictating when only the dictating Agent backend disconnects', async () => {
@@ -211,7 +211,7 @@ describe('Web Sotto input', () => {
   });
 
   it('does not cancel dictation or correction when selecting an Agent', () => {
-    expect(section('  async function selectAgent(', '  async function loadSessionIdentity(')).not.toMatch(
+    expect(section('  async function selectSession(', '  async function loadSessionIdentity(')).not.toMatch(
       /cancelVoiceRecording|voiceCorrection/
     );
   });
@@ -225,7 +225,7 @@ describe('Web Sotto input', () => {
       expect(h.track.stop).toHaveBeenCalledOnce();
       return {};
     });
-    await h.api.navigateAgent('other-branch-entry');
+    await h.api.navigateSession('other-branch-entry');
     expect(h.prompt).toHaveBeenCalledWith('a:one', '/navigate', {entryId: 'other-branch-entry'});
     expect(h.input.value).toBe('draft 导航前的原文');
     h.message({type: 'final', segment: 1, text: '导航后的晚到结果'});
@@ -272,7 +272,7 @@ describe('Web Sotto input', () => {
       voiceEnabled: false,
       voiceSttEnabled: false
     };
-    const state: any = {agent: null};
+    const state: any = {session: null};
     const {updateVoiceAvailability} = runInNewContext(`${voiceStatus}\n({updateVoiceAvailability})`, {
       state,
       location: {origin: a.base},
@@ -285,10 +285,10 @@ describe('Web Sotto input', () => {
     });
     updateVoiceAvailability();
     expect(mic.hidden).toBe(true);
-    state.agent = {backendId: 'b'};
+    state.session = {backendId: 'b'};
     updateVoiceAvailability();
     expect(mic.hidden).toBe(false);
-    state.agent = {backendId: 'a'};
+    state.session = {backendId: 'a'};
     updateVoiceAvailability();
     expect(mic.hidden).toBe(false);
     a.voiceSttEnabled = false;
@@ -348,7 +348,7 @@ describe('Web Sotto input', () => {
       ${section('  async function saveSottoSettings(', '  function updateConfigUi(')}
       ({applyVoiceStatus, saveSottoSettings})`,
         {
-          state: {agent: {backendId: 'a'}, sottoBackendId: 'a'},
+          state: {session: {backendId: 'a'}, sottoBackendId: 'a'},
           location: {origin: 'http://127.0.0.1:11318'},
           URL,
           backendOf: () => backend,
@@ -377,7 +377,7 @@ describe('Web Sotto input', () => {
     expect(h.mic.hidden).toBe(false);
     await h.start();
     expect(h.sockets[0].url).toBe('ws://127.0.0.1:11318/api/v1/transcribe/ws');
-    expect(h.state.voiceStream.agentId).toBe('b:remote');
+    expect(h.state.voiceStream.sessionKey).toBe('b:remote');
     expect(h.state.voiceStream.transcribeBackendId).toBe('a');
     h.api.applyVoiceStatus(h.backend, {sottoStt: {enabled: false}, voiceCapabilities: {stt: false}});
     expect(h.state.voiceStream).toBeNull();
@@ -456,7 +456,7 @@ describe('Web Sotto input', () => {
     const h = harness();
     await h.start();
     h.state.voiceSttEnabled = false;
-    h.state.agent = null;
+    h.state.session = null;
     await h.api.toggleVoiceInput();
     expect(h.state.voiceStream.phase).toBe('draining');
     expect(h.track.stop).toHaveBeenCalledOnce();
@@ -485,7 +485,7 @@ describe('Web Sotto input', () => {
     const h = harness();
     const recorder = {state: 'recording', stop: vi.fn()};
     h.state.mediaRecorder = recorder;
-    h.state.agent = null;
+    h.state.session = null;
     h.api.updateVoiceAvailability();
     expect(h.state.voiceSttEnabled).toBe(false);
     expect(h.mic.hidden).toBe(false);
@@ -527,31 +527,31 @@ describe('Web Sotto input', () => {
       h.state.extensionStatus = new Map();
       h.state.widgets = new Map();
       const elements: any = {input: h.input, voiceInput: h.mic};
-      const target = scenario === 'other' ? {agentId: 'a:two'} : h.state.agent;
+      const target = scenario === 'other' ? {sessionKey: 'a:two'} : h.state.session;
       const {selectTerminal} = runInNewContext(
-        `${section('  function clearAgentSelection(', '  function clearTerminalSelection(')}
+        `${section('  function clearSessionSelection(', '  function clearTerminalSelection(')}
         ${section('  async function selectTerminal(', '  const autoBindNewSession')}
-        ${section("  $('menuArchiveAgent').onclick =", "  document.addEventListener('click'")}
+        ${section("  $('menuArchiveSession').onclick =", "  document.addEventListener('click'")}
         ({selectTerminal})`,
         {
           state: h.state,
           $: (id: string) => (elements[id] ??= {}),
           localStorage: {removeItem: vi.fn()},
           cancelVoiceRecording: h.api.cancelVoiceRecording,
-          agentContextTarget: {kind: 'agent', item: target},
+          sessionContextTarget: {kind: 'session', item: target},
           confirm: () => true,
-          postAgent: async () => {
+          postSession: async () => {
             if (scenario === 'failed') throw Error('archive failed');
           },
           sessionKeyboard: {unbind: vi.fn()},
-          refreshAgents: vi.fn(),
+          refreshSessions: vi.fn(),
           toast: h.toast,
           updateVoiceAvailability: vi.fn(),
           sendFocus: vi.fn(),
           renderExtensionStatus: vi.fn(),
           renderWidgets: vi.fn(),
           updateTerminalHeader: vi.fn(),
-          renderAgentList: vi.fn(),
+          renderSessionList: vi.fn(),
           syncWorkspaceForSelection: vi.fn(),
           connectTerminalSocket: vi.fn(),
           shortcuts: {noteSelection: vi.fn()},
@@ -564,16 +564,16 @@ describe('Web Sotto input', () => {
         expect(h.state.voiceStream.phase).toBe('recording');
         expect(h.track.stop).not.toHaveBeenCalled();
       }
-      await elements.menuArchiveAgent.onclick();
+      await elements.menuArchiveSession.onclick();
       const archived = scenario === 'current' || scenario === 'terminal';
       expect(h.track.stop).toHaveBeenCalledTimes(archived ? 1 : 0);
       expect(h.contexts[0].close).toHaveBeenCalledTimes(archived ? 1 : 0);
       expect(h.sockets[0].close).toHaveBeenCalledTimes(archived ? 1 : 0);
       if (archived) {
-        expect(h.state.agent).toBeNull();
+        expect(h.state.session).toBeNull();
         expect(h.state.voiceStream).toBeNull();
       } else {
-        expect(h.state.agent.agentId).toBe('a:one');
+        expect(h.state.session.sessionKey).toBe('a:one');
         expect(h.state.voiceStream.phase).toBe('recording');
         h.api.cancelVoiceRecording();
       }
@@ -638,8 +638,8 @@ describe('Web Sotto input', () => {
     const first = h.api.startSottoStream();
     await vi.waitFor(() => expect(h.contexts).toHaveLength(1));
     h.api.cancelVoiceRecording('a');
-    h.state.agent = {agentId: 'b:other', backendId: 'b'};
-    h.state.agent = {agentId: 'a:one', backendId: 'a'};
+    h.state.session = {sessionKey: 'b:other', backendId: 'b'};
+    h.state.session = {sessionKey: 'a:one', backendId: 'a'};
     moduleLoad.resolve();
     await first;
     expect(h.state.voiceStream).toBeNull();

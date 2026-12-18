@@ -103,8 +103,8 @@
    * A single dictation's correction. Once dictation has stopped, a correction replaces the dictated
    * text in the composer, but only while that spot still holds exactly the text put there by
    * dictation or by this panel: whatever the user typed there wins. Nothing is ever sent. The composer
-   * is shared by all Agents, so the correction follows it across Agent switches; the context it reads
-   * is still the Agent's where dictation started.
+   * is shared by all sessions, so the correction follows it across session switches; the context it reads
+   * is still the session's where dictation started.
    * `onWrite({start, end, text})` reports every composer edit, since it fires no input event.
    */
   class VoiceCorrection {
@@ -121,7 +121,7 @@
       if (!backend?.statusInfo?.voiceCorrection?.enabled) return;
       this.session = {
         owner,
-        agentId: owner.agentId,
+        sessionKey: owner.sessionKey,
         backendId: backend.id,
         input: owner.input,
         at: owner.at,
@@ -141,7 +141,7 @@
     }
     clear(backendId) {
       const s = this.session;
-      // Only the correction backend matters; the Agent's backend only supplies optional context.
+      // Only the correction backend matters; the session's backend only supplies optional context.
       if (backendId && s && s.backendId !== backendId) return;
       clearTimeout(s?.timer);
       clearTimeout(s?.tick);
@@ -198,7 +198,7 @@
         let context;
         if (s.contextRequested && this.getContext) {
           try {
-            const result = await this.getContext(s.agentId, {
+            const result = await this.getContext(s.sessionKey, {
               signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
             });
             context = result.context;

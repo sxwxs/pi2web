@@ -11,7 +11,7 @@ afterEach(async () => {
   server = undefined;
 });
 
-describe('agent websocket errors', () => {
+describe('session websocket errors', () => {
   it('reports malformed JSON without an unhandled rejection or server failure', async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'remote-pi-'));
     server = new RemotePiServer({port: 0, dataDir});

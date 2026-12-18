@@ -79,11 +79,14 @@ async function focusedClient() {
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('test', workspaceDir);
   let backend!: ControlledBackend;
-  const agents = new Sessions(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
-  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
+  const sessions = new Sessions(
+    workspaces,
+    (cwd, options) => (backend = new ControlledBackend(cwd, options))
+  );
+  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, sessions});
   const {token} = await server.auth.init(),
     address = await server.start();
-  const agent = await agents.create(workspace.id);
+  const session = await sessions.create(workspace.id);
   const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/v1/ws`, [`access-token.${token}`]);
   cleanup.push(async () => {
     socket.terminate();
@@ -94,7 +97,7 @@ async function focusedClient() {
   socket.on('message', raw => frames.push(raw.toString()));
   await new Promise(resolve => socket.once('open', resolve));
   socket.send(JSON.stringify({type: 'subscribe_all'}));
-  socket.send(JSON.stringify({type: 'focus', agentId: agent.agentId}));
+  socket.send(JSON.stringify({type: 'focus', sessionId: session.sessionId}));
   await new Promise<void>(resolve => {
     const check = () => (frames.some(f => f.includes('"focus_state"')) ? resolve() : setTimeout(check, 5));
     check();
@@ -108,7 +111,7 @@ async function focusedClient() {
   return {backend, frames, recorded};
 }
 
-describe('agent stream wire size', () => {
+describe('session stream wire size', () => {
   it('grows linearly with the streamed response', async () => {
     const {backend, frames, recorded} = await focusedClient();
     const token = 'abcd',

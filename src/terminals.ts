@@ -116,7 +116,7 @@ export class TerminalManager {
     if (typeof data !== 'string' || data.length > 64 * 1024)
       throw Object.assign(new Error('Invalid terminal input'), {code: 'INVALID_REQUEST'});
     entry.process.write(data);
-    // Like an Agent's run start, only typing moves a Terminal up the list; its output does not.
+    // Like a session's run start, only typing moves a Terminal up the list; its output does not.
     entry.record.lastActiveAt = new Date().toISOString();
   }
   resize(id: string, cols: number, rows: number) {

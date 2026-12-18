@@ -223,7 +223,7 @@ describe('ActivityTracker', () => {
     expect(t.snapshot()).toMatchObject({run: null, phase: {kind: 'idle'}});
   });
 
-  it('ends compaction when the agent settles, even without compaction_end', () => {
+  it('ends compaction when the session settles, even without compaction_end', () => {
     const {t, apply, phase} = tracker();
     apply('agent_start');
     apply('compaction_start', {reason: 'overflow'});

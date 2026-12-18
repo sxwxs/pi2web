@@ -165,47 +165,47 @@ describe('SessionFeed', () => {
         entries: () => [...entries]
       }),
       sent: DetailMessage[] = [],
-      agentFeed = new SessionFeed(source, message => sent.push(message));
-    return {entries, sent, feed: agentFeed, switchSession: (id: string) => (sessionId = id)};
+      sessionFeed = new SessionFeed(source, message => sent.push(message));
+    return {entries, sent, feed: sessionFeed, switchSession: (id: string) => (sessionId = id)};
   }
 
   it('appends each item once, and drops the streamed text when its message is recorded', () => {
-    const {entries, sent, feed: agentFeed} = feed();
-    agentFeed.handle({type: 'message_start', message: {role: 'assistant'}});
-    agentFeed.handle({type: 'message_update', assistantMessageEvent: {type: 'text_delta', delta: 'Hi'}});
-    expect(agentFeed.snapshot().live).toEqual({text: 'Hi', thinking: ''});
-    agentFeed.handle({type: 'message_end'});
+    const {entries, sent, feed: sessionFeed} = feed();
+    sessionFeed.handle({type: 'message_start', message: {role: 'assistant'}});
+    sessionFeed.handle({type: 'message_update', assistantMessageEvent: {type: 'text_delta', delta: 'Hi'}});
+    expect(sessionFeed.snapshot().live).toEqual({text: 'Hi', thinking: ''});
+    sessionFeed.handle({type: 'message_end'});
     entries.push(message({role: 'assistant', content: [{type: 'text', text: 'Hi'}, call('c1')]}));
-    agentFeed.sync();
+    sessionFeed.sync();
     entries.push(result('c1', 'ok'));
-    agentFeed.sync();
-    agentFeed.sync();
+    sessionFeed.sync();
+    sessionFeed.sync();
     expect(sent.map(m => (m.type === 'items' ? [m.items.map(i => i.kind), m.clearLive] : m.type))).toEqual([
       'delta',
       [['assistant', 'tool_call'], true],
       [['tool_result'], undefined]
     ]);
-    expect(agentFeed.snapshot().live).toBeNull();
+    expect(sessionFeed.snapshot().live).toBeNull();
   });
 
   it('starts viewers from a snapshot that includes everything not yet published', () => {
-    const {entries, sent, feed: agentFeed} = feed();
+    const {entries, sent, feed: sessionFeed} = feed();
     entries.push(message({role: 'user', content: 'a'}));
-    const snapshot = agentFeed.snapshot(10);
+    const snapshot = sessionFeed.snapshot(10);
     expect(snapshot.page.items.map(i => i.body)).toEqual(['a']);
     // Published while taking the snapshot, so a subscriber added after it will not get it again.
     expect(sent).toHaveLength(1);
   });
 
   it('resets viewers when moving back from a tool result to its call, or to another session', () => {
-    const {entries, sent, feed: agentFeed, switchSession} = feed();
+    const {entries, sent, feed: sessionFeed, switchSession} = feed();
     entries.push(message({role: 'assistant', content: [call('c1')]}), result('c1', 'done'));
-    agentFeed.sync();
+    sessionFeed.sync();
     entries.pop();
-    agentFeed.sync();
+    sessionFeed.sync();
     expect(sent.at(-1)).toEqual({type: 'timeline_reset', sessionId: 's1'});
     switchSession('s2');
-    agentFeed.sync();
+    sessionFeed.sync();
     expect(sent.at(-1)).toEqual({type: 'timeline_reset', sessionId: 's2'});
   });
 });

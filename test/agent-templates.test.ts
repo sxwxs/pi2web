@@ -1,4 +1,5 @@
 import {describe, it, expect, afterEach, beforeEach} from 'vitest';
+import {randomUUID} from 'node:crypto';
 import {mkdtemp, mkdir, readFile, writeFile, stat} from 'node:fs/promises';
 import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -59,24 +60,25 @@ describe('AgentTemplateStore', () => {
 });
 
 describe('system prompt and template API', () => {
-  let server: RemotePiServer | undefined, previousAgentDir: string | undefined;
+  let server: RemotePiServer | undefined, previousSessionDir: string | undefined;
   beforeEach(() => {
-    previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    previousSessionDir = process.env.PI_CODING_AGENT_DIR;
   });
   afterEach(async () => {
     await server?.stop();
     server = undefined;
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousSessionDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousSessionDir;
   });
   const boot = async (dataDir: string) => {
     const workspaces = new WorkspaceStore(),
-      agents = new Sessions(workspaces, (id, cwd, session, options) => {
-        // Persist mock conversation messages too: restarting must not turn a used Agent into an empty one.
-        const sessionFile = session ?? path.join(dataDir, `${id}.jsonl`);
+      sessions = new Sessions(workspaces, (cwd, options = {}) => {
+        // Persist mock conversation messages too: restarting must not turn a used session into an empty one.
+        const sessionId = options.sessionId ?? randomUUID(),
+          sessionFile = options.sessionFile ?? path.join(dataDir, `${sessionId}.jsonl`);
         return new (class extends MockBackend {
           constructor() {
-            super(id, cwd, path.basename(sessionFile), options);
+            super(cwd, {...options, sessionId, sessionFile});
             if (existsSync(sessionFile))
               for (const line of readFileSync(sessionFile, 'utf8').trim().split('\n').filter(Boolean))
                 super.append(JSON.parse(line));
@@ -91,7 +93,7 @@ describe('system prompt and template API', () => {
           }
         })();
       });
-    server = new RemotePiServer({port: 0, noAuth: true, dataDir, workspaces, agents});
+    server = new RemotePiServer({port: 0, noAuth: true, dataDir, workspaces, sessions});
     const address = await server.start(),
       base = `http://127.0.0.1:${address!.port}`;
     const call = async (method: string, url: string, body?: unknown) => {
@@ -132,12 +134,13 @@ describe('system prompt and template API', () => {
     expect(preview.data.template).toMatchObject({id: 'reviewer', mode: 'replace'});
 
     expect(
-      (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, templateId: 'missing'})).status
+      (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id, templateId: 'missing'})).status
     ).toBe(404);
-    const plain = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
+    const plain = (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id})).data;
     expect(plain.template).toBeUndefined();
-    const agent = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, templateId: 'reviewer'}))
-      .data;
+    const agent = (
+      await call('POST', '/api/v1/sessions', {workspaceId: workspace.id, templateId: 'reviewer'})
+    ).data;
     expect(agent.template).toEqual({
       id: 'reviewer',
       name: 'Reviewer',
@@ -145,7 +148,9 @@ describe('system prompt and template API', () => {
       systemPrompt: 'You are a reviewer.'
     });
     // The list names the template but leaves the (possibly long) text to the system-prompt endpoint.
-    const listed = (await call('GET', '/api/v1/agents')).data.find((a: any) => a.agentId === agent.agentId);
+    const listed = (await call('GET', '/api/v1/sessions')).data.find(
+      (a: any) => a.sessionId === agent.sessionId
+    );
     expect(listed.template).toEqual({id: 'reviewer', name: 'Reviewer', mode: 'replace'});
 
     await call('PUT', '/api/v1/agent-templates/reviewer', {
@@ -153,7 +158,7 @@ describe('system prompt and template API', () => {
       mode: 'append',
       systemPrompt: 'Changed later.'
     });
-    const prompt = (await call('GET', `/api/v1/agents/${agent.agentId}/system-prompt`)).data;
+    const prompt = (await call('GET', `/api/v1/sessions/${agent.sessionId}/system-prompt`)).data;
     expect(prompt.systemPrompt).toContain('You are a reviewer.');
     expect(prompt.systemPrompt).not.toContain('Changed later.');
     expect(prompt.template.name).toBe('Reviewer');
@@ -161,17 +166,17 @@ describe('system prompt and template API', () => {
     // Restart: the snapshot is restored from the database and used when the Agent loads again.
     await server!.stop();
     call = await boot(dataDir);
-    const restored = (await call('GET', `/api/v1/agents/${agent.agentId}`)).data;
+    const restored = (await call('GET', `/api/v1/sessions/${agent.sessionId}`)).data;
     expect(restored.template.systemPrompt).toBe('You are a reviewer.');
-    expect((await call('GET', `/api/v1/agents/${agent.agentId}/system-prompt`)).data.systemPrompt).toContain(
-      'You are a reviewer.'
-    );
-    expect((await call('GET', `/api/v1/agents/${plain.agentId}`)).data.template).toBeUndefined();
+    expect(
+      (await call('GET', `/api/v1/sessions/${agent.sessionId}/system-prompt`)).data.systemPrompt
+    ).toContain('You are a reviewer.');
+    expect((await call('GET', `/api/v1/sessions/${plain.sessionId}`)).data.template).toBeUndefined();
     expect(server!.metadata.file).toBe(path.join(dataDir, 'pi2web.db'));
 
     expect((await call('DELETE', '/api/v1/agent-templates/reviewer')).status).toBe(200);
     expect((await call('GET', '/api/v1/agent-templates/reviewer')).status).toBe(404);
-    expect((await call('GET', `/api/v1/agents/${agent.agentId}/system-prompt`)).data.template.id).toBe(
+    expect((await call('GET', `/api/v1/sessions/${agent.sessionId}/system-prompt`)).data.template.id).toBe(
       'reviewer'
     );
   });
@@ -186,8 +191,8 @@ describe('system prompt and template API', () => {
       mode: 'append',
       systemPrompt: 'Review only.'
     });
-    const agent = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
-    const url = `/api/v1/agents/${agent.agentId}`;
+    const agent = (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id})).data;
+    const url = `/api/v1/sessions/${agent.sessionId}`;
     expect((await call('POST', `${url}/system-prompt`, {templateId: 'reviewer'})).data.template.id).toBe(
       'reviewer'
     );
@@ -217,27 +222,27 @@ describe('system prompt and template API', () => {
           mode: 'append',
           systemPrompt: `Original template ${id}`
         });
-      const agent = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id, templateId: from}))
+      const agent = (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id, templateId: from}))
         .data;
-      const url = `/api/v1/agents/${agent.agentId}`,
+      const url = `/api/v1/sessions/${agent.sessionId}`,
         promptUrl = `${url}/system-prompt`;
       expect((await call('POST', promptUrl, {templateId: to})).status).toBe(200);
       const chosen = (await call('GET', promptUrl)).data;
       expect(chosen.template?.id ?? '').toBe(to);
-      expect(server!.metadata.listAgents().find(x => x.agentId === agent.agentId)?.template ?? null).toEqual(
-        chosen.template
-      );
+      expect(
+        server!.metadata.listOpenSessions().find(x => x.sessionId === agent.sessionId)?.template ?? null
+      ).toEqual(chosen.template);
       expect((await call('POST', `${url}/prompt`, {message: 'begin with the chosen prompt'})).status).toBe(
         200
       );
       const assertLocked = async () => {
         expect((await call('GET', promptUrl)).data).toEqual(chosen);
-        expect((await call('GET', `${url}/session`)).data.entries).toHaveLength(2);
+        expect((await call('GET', `${url}/tree`)).data.entries).toHaveLength(2);
         const rejected = await call('POST', promptUrl, {templateId: from});
         expect(rejected.status).toBe(400);
         expect(rejected.error.code).toBe('SESSION_STARTED');
         expect(
-          server!.metadata.listAgents().find(x => x.agentId === agent.agentId)?.template ?? null
+          server!.metadata.listOpenSessions().find(x => x.sessionId === agent.sessionId)?.template ?? null
         ).toEqual(chosen.template);
       };
       await assertLocked();
@@ -260,44 +265,43 @@ describe('system prompt and template API', () => {
     const rootPath = await temp('pi2web-ws-');
     const workspace = (await call('POST', '/api/v1/workspaces', {label: 'w', rootPath})).data;
     await call('PUT', '/api/v1/agent-templates/b', {name: 'b', mode: 'append', systemPrompt: 'New prompt'});
-    const agent = (await call('POST', '/api/v1/agents', {workspaceId: workspace.id})).data;
-    const promptUrl = `/api/v1/agents/${agent.agentId}/system-prompt`;
+    const agent = (await call('POST', '/api/v1/sessions', {workspaceId: workspace.id})).data;
+    const promptUrl = `/api/v1/sessions/${agent.sessionId}/system-prompt`;
     const before = (await call('GET', promptUrl)).data;
-    const backend = server!.agents.get(agent.agentId).backend;
+    const backend = server!.sessions.get(agent.sessionId).backend;
     server!.metadata.connection
-      .exec(`CREATE TRIGGER reject_template_change BEFORE UPDATE OF template ON agents
+      .exec(`CREATE TRIGGER reject_template_change BEFORE UPDATE OF template ON session_state
       BEGIN SELECT RAISE(FAIL, 'test persistence failure'); END`);
     const rejected = await call('POST', promptUrl, {templateId: 'b'});
     expect(rejected.status).toBe(400);
     expect(rejected.error.message).toContain('test persistence failure');
     expect((await call('GET', promptUrl)).data).toEqual(before);
-    expect(server!.agents.get(agent.agentId).backend).toBe(backend);
+    expect(server!.sessions.get(agent.sessionId).backend).toBe(backend);
     expect((await backend!.getState()).status).toBe('idle');
-    expect(server!.metadata.listAgents().find(x => x.agentId === agent.agentId)?.template).toBeUndefined();
+    expect(
+      server!.metadata.listOpenSessions().find(x => x.sessionId === agent.sessionId)?.template
+    ).toBeUndefined();
   });
 
-  it('forks keep the template of their source Agent', async () => {
+  it('forks keep the template of their source session', async () => {
     const dataDir = await temp('pi2web-data-'),
       root = await temp('pi2web-ws-');
     const workspaces = new WorkspaceStore();
-    const agents = new Sessions(
-      workspaces,
-      (id, cwd, session, options) => new MockBackend(id, cwd, session, options)
-    );
+    const sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
     await workspaces.add('w', root);
     const workspace = workspaces.list()[0];
     const template = {id: 't', name: 'T', mode: 'append' as const, systemPrompt: 'Extra rules.'};
-    const source = await agents.create(workspace.id, '.', undefined, {template});
-    (agents.get(source.agentId).backend as any).fork = async () => ({
+    const source = await sessions.create(workspace.id, '.', undefined, {template});
+    (sessions.get(source.sessionId).backend as any).fork = async () => ({
       sessionFile: path.join(dataDir, 'f.jsonl')
     });
-    const {agent} = await agents.fork(source.agentId, 'entry');
-    expect(agent.template).toEqual(template);
-    expect((await agents.systemPrompt(agent.agentId)).systemPrompt).toContain('Extra rules.');
+    const {session: forked} = await sessions.fork(source.sessionId, 'entry');
+    expect(forked.template).toEqual(template);
+    expect((await sessions.systemPrompt(forked.sessionId)).systemPrompt).toContain('Extra rules.');
   });
 
   it('reads and writes Pi global SYSTEM.md / APPEND_SYSTEM.md', async () => {
-    const agentDir = await temp('pi2web-agentdir-');
+    const agentDir = await temp('pi2web-sessiondir-');
     process.env.PI_CODING_AGENT_DIR = agentDir;
     const call = await boot(await temp('pi2web-data-'));
     let files = (await call('GET', '/api/v1/system-prompt')).data;
@@ -316,14 +320,14 @@ describe('system prompt and template API', () => {
 describe('SDK backend system prompt', () => {
   it('applies replace/append templates and can show Pi built-in prompt', async () => {
     const {createSdkBackend} = await import('../src/sdk-backend.js');
-    const agentDir = await temp('pi2web-agentdir-'),
+    const agentDir = await temp('pi2web-sessiondir-'),
       cwd = await temp('pi2web-cwd-'),
       previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     await mkdir(agentDir, {recursive: true});
     await writeFile(path.join(agentDir, 'APPEND_SYSTEM.md'), 'GLOBAL-APPEND-MARKER');
-    const promptOf = async (options: Parameters<typeof createSdkBackend>[3]) => {
-      const backend = await createSdkBackend('t', cwd, undefined, options).catch((error: any) =>
+    const promptOf = async (options: Parameters<typeof createSdkBackend>[1]) => {
+      const backend = await createSdkBackend(cwd, options).catch((error: any) =>
         error.code === 'PI_MODEL_UNAVAILABLE' ? undefined : Promise.reject(error)
       );
       if (!backend) return undefined;

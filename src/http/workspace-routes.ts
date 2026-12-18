@@ -55,14 +55,15 @@ export async function handleWorkspaceRoutes(
     return send(200, {
       data: await ctx.workspaces.stat(parts[3], u.searchParams.get('path') ?? '.')
     });
-  if (req.method === 'GET' && u.pathname === '/api/v1/sessions') {
-    const workspace = ctx.workspaces.get(u.searchParams.get('workspaceId') ?? '');
+  // The Pi session files of a directory, opened in pi2web or not (POST /sessions with sessionFile opens one).
+  if (req.method === 'GET' && parts[2] === 'workspaces' && parts[4] === 'sessions' && parts.length === 5) {
+    const workspace = ctx.workspaces.get(parts[3]);
     if (!workspace) throw Object.assign(new Error('Workspace not found'), {code: 'WORKSPACE_NOT_FOUND'});
     const cwd = await ctx.workspaces.resolve(workspace, u.searchParams.get('path') ?? '.');
     await ctx.ensureSessionIndex(workspace, cwd, u.searchParams.get('refresh') === 'true');
     const limit = u.searchParams.has('limit') ? Number(u.searchParams.get('limit')) : undefined,
       offset = Number(u.searchParams.get('offset') ?? 0);
-    return send(200, {data: ctx.metadata.listSessions(cwd, limit, offset)});
+    return send(200, {data: ctx.metadata.listSessionFiles(cwd, limit, offset)});
   }
   if (req.method === 'GET' && u.pathname === '/api/v1/terminals')
     return send(200, {data: ctx.terminals.list()});

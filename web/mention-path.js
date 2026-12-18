@@ -46,7 +46,7 @@
 
   /**
    * The absolute directory a typed `dir` names, `/`-separated with `.` and `..` applied: `C:/src`,
-   * `C:/` and `/home/me`, `/`. A relative one starts at `base` (the Agent cwd); on Windows `/x` starts
+   * `C:/` and `/home/me`, `/`. A relative one starts at `base` (the session cwd); on Windows `/x` starts
    * at the root of base's drive.
    */
   function resolveMentionDir(dir, base, windows) {

@@ -72,8 +72,8 @@ describe('HTTP server', () => {
             {id: 'legacy', label: 'legacy', rootPath: root, createdAt: new Date().toISOString()}
           ])
         ),
-        fs.writeFile(path.join(dir, 'agents.json'), '[]'),
-        fs.writeFile(path.join(dir, 'agents_archive.json'), '[]')
+        fs.writeFile(path.join(dir, 'sessions.json'), '[]'),
+        fs.writeFile(path.join(dir, 'sessions_archive.json'), '[]')
       ])
     );
     server = new RemotePiServer({port: 0, dataDir: dir});
@@ -87,8 +87,8 @@ describe('HTTP server', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     const makeServer = () => {
       const workspaces = new WorkspaceStore(),
-        agents = new Sessions(workspaces, (id, cwd, session) => new MockBackend(id, cwd, session));
-      return new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
+        sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
+      return new RemotePiServer({port: 0, dataDir: dir, workspaces, sessions});
     };
     server = makeServer();
     const first = await server.auth.init(),
@@ -105,7 +105,7 @@ describe('HTTP server', () => {
     ).data;
     const agent = (
       await (
-        await fetch(`http://127.0.0.1:${address!.port}/api/v1/agents`, {
+        await fetch(`http://127.0.0.1:${address!.port}/api/v1/sessions`, {
           method: 'POST',
           headers,
           body: JSON.stringify({workspaceId: workspace.id})
@@ -116,7 +116,7 @@ describe('HTTP server', () => {
     server = makeServer();
     await server.start();
     expect(server.workspaces.list()).toHaveLength(1);
-    expect(server.agents.list().map(x => x.agentId)).toContain(agent.agentId);
+    expect(server.sessions.list().map(x => x.sessionId)).toContain(agent.sessionId);
   });
   it('lists any absolute directory for the @ picker, outside every Workspace', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'remote-pi-')),
@@ -150,8 +150,8 @@ describe('HTTP server', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     await import('node:fs/promises').then(fs => fs.writeFile(path.join(root, 'a.txt'), 'hello'));
     const workspaces = new WorkspaceStore(),
-      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
-    server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
+      sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
+    server = new RemotePiServer({port: 0, dataDir: dir, workspaces, sessions});
     const first = await server.auth.init(),
       address = await server.start(),
       base = `http://127.0.0.1:${address!.port}`,
@@ -160,36 +160,34 @@ describe('HTTP server', () => {
       fetch(base + url, {method: 'POST', headers, body: JSON.stringify(body)});
     const workspace = (await (await post('/api/v1/workspaces', {label: 'x', rootPath: root})).json()).data;
     const modelPreview = (
-      await (
-        await fetch(base + `/api/v1/agents/models?workspaceId=${workspace.id}&relativeCwd=.`, {headers})
-      ).json()
+      await (await fetch(base + `/api/v1/models?workspaceId=${workspace.id}&relativeCwd=.`, {headers})).json()
     ).data;
     expect(modelPreview).toMatchObject({model: null, models: []});
     const agent = (
       await (
-        await post('/api/v1/agents', {workspaceId: workspace.id, sessionName: 'Auto-named Agent'})
+        await post('/api/v1/sessions', {workspaceId: workspace.id, sessionName: 'Auto-named Agent'})
       ).json()
     ).data;
     expect(agent.sessionName).toBe('Auto-named Agent');
     expect((await (await fetch(base + '/api/v1/system/status', {headers})).json()).data.protocolVersion).toBe(
-      3
+      4
     );
     expect(
       (await (await fetch(base + `/api/v1/workspaces/${workspace.id}/stat?path=a.txt`, {headers})).json())
         .data.type
     ).toBe('file');
     expect(
-      (await (await fetch(base + `/api/v1/agents/${agent.agentId}/capabilities`, {headers})).json()).data
+      (await (await fetch(base + `/api/v1/sessions/${agent.sessionId}/capabilities`, {headers})).json()).data
         .thinkingLevel
     ).toBe('off');
-    for (let i = 0; i < 30; i++) await agents.command(agent.agentId, 'prompt', `message-${i}`);
+    for (let i = 0; i < 30; i++) await sessions.command(agent.sessionId, 'prompt', `message-${i}`);
     const timeline = (
-      await (await fetch(base + `/api/v1/agents/${agent.agentId}/timeline?limit=25`, {headers})).json()
+      await (await fetch(base + `/api/v1/sessions/${agent.sessionId}/timeline?limit=25`, {headers})).json()
     ).data;
     expect(timeline).toMatchObject({total: 60, start: 35, hasMore: true});
     expect(timeline.items).toHaveLength(25);
     const forkPoints = (
-      await (await fetch(base + `/api/v1/agents/${agent.agentId}/fork-points`, {headers})).json()
+      await (await fetch(base + `/api/v1/sessions/${agent.sessionId}/fork-points`, {headers})).json()
     ).data;
     expect(forkPoints).toHaveLength(30);
     expect(forkPoints[0]).toEqual({
@@ -199,65 +197,63 @@ describe('HTTP server', () => {
     });
     expect(forkPoints.at(-1).preview).toBe('message-0');
     expect(
-      (await (await fetch(base + `/api/v1/agents/${agent.agentId}/performance`, {headers})).json()).data
+      (await (await fetch(base + `/api/v1/sessions/${agent.sessionId}/performance`, {headers})).json()).data
     ).toMatchObject({sessionId: expect.any(String), runs: [], legacyTools: []});
     const older = await fetch(
-      base + `/api/v1/agents/${agent.agentId}/timeline?limit=25&before=${timeline.items[0].id}`,
+      base + `/api/v1/sessions/${agent.sessionId}/timeline?limit=25&before=${timeline.items[0].id}`,
       {headers}
     );
     expect((await older.json()).data).toMatchObject({start: 10});
     expect(
-      (await fetch(base + `/api/v1/agents/${agent.agentId}/timeline?before=missing`, {headers})).status
+      (await fetch(base + `/api/v1/sessions/${agent.sessionId}/timeline?before=missing`, {headers})).status
     ).toBe(404);
     // A completed item's body never changes, so the browser may keep it for good.
     const last = timeline.items.at(-1);
-    const detail = await fetch(
-      base + `/api/v1/agents/${agent.agentId}/sessions/${timeline.sessionId}/items/${last.id}`,
-      {headers}
-    );
+    const detail = await fetch(base + `/api/v1/sessions/${agent.sessionId}/items/${last.id}`, {headers});
     expect(detail.headers.get('cache-control')).toBe('private, max-age=31536000, immutable');
     expect((await detail.json()).data).toEqual({id: last.id, body: last.body});
-    expect(
-      (await fetch(base + `/api/v1/agents/${agent.agentId}/sessions/other/items/${last.id}`, {headers}))
-        .status
-    ).toBe(404);
-    expect((await post(`/api/v1/agents/${agent.agentId}/compact`)).status).toBe(200);
-    expect((await post(`/api/v1/agents/${agent.agentId}/thinking`, {level: 'off'})).status).toBe(200);
-    expect((await post(`/api/v1/agents/${agent.agentId}/session-name`, {name: 'My Session'})).status).toBe(
-      200
+    expect((await fetch(base + `/api/v1/sessions/${agent.sessionId}/items/missing`, {headers})).status).toBe(
+      404
     );
+    expect((await post(`/api/v1/sessions/${agent.sessionId}/compact`)).status).toBe(200);
+    expect((await post(`/api/v1/sessions/${agent.sessionId}/thinking`, {level: 'off'})).status).toBe(200);
+    expect((await post(`/api/v1/sessions/${agent.sessionId}/name`, {name: 'My Session'})).status).toBe(200);
     expect(
-      (await post(`/api/v1/agents/${agent.agentId}/model`, {provider: 'mock', modelId: 'mock'})).status
+      (await post(`/api/v1/sessions/${agent.sessionId}/model`, {provider: 'mock', modelId: 'mock'})).status
     ).toBe(200);
-    expect((await post(`/api/v1/agents/${agent.agentId}/navigate`, {entryId: 'entry'})).status).toBe(200);
+    expect((await post(`/api/v1/sessions/${agent.sessionId}/navigate`, {entryId: 'entry'})).status).toBe(200);
     expect(
-      (await post(`/api/v1/agents/${agent.agentId}/extension-response`, {requestId: 'request', value: true}))
-        .status
+      (
+        await post(`/api/v1/sessions/${agent.sessionId}/extension-response`, {
+          requestId: 'request',
+          value: true
+        })
+      ).status
     ).toBe(200);
-    const session = (await (await fetch(base + `/api/v1/agents/${agent.agentId}/session`, {headers})).json())
+    const session = (await (await fetch(base + `/api/v1/sessions/${agent.sessionId}/tree`, {headers})).json())
       .data;
     expect(session.sessionId).toBeTruthy();
     expect(session.contextUsage).toBeTruthy();
     const sessionSummary = (
-      await (await fetch(base + `/api/v1/agents/${agent.agentId}/session?summary=true`, {headers})).json()
+      await (await fetch(base + `/api/v1/sessions/${agent.sessionId}/info`, {headers})).json()
     ).data;
     expect(sessionSummary.sessionId).toBe(session.sessionId);
     expect(sessionSummary.entries).toBeUndefined();
     expect(
-      (await (await fetch(base + `/api/v1/sessions?workspaceId=${workspace.id}&path=.`, {headers})).json())
+      (await (await fetch(base + `/api/v1/workspaces/${workspace.id}/sessions?path=.`, {headers})).json())
         .data
     ).toEqual([]);
-    expect((await fetch(base + `/api/v1/agents/${agent.agentId}`, {method: 'DELETE', headers})).status).toBe(
-      200
-    );
-    expect((await (await fetch(base + '/api/v1/agents', {headers})).json()).data).toMatchObject([
-      {agentId: agent.agentId, status: 'unloaded'}
+    expect(
+      (await fetch(base + `/api/v1/sessions/${agent.sessionId}`, {method: 'DELETE', headers})).status
+    ).toBe(200);
+    expect((await (await fetch(base + '/api/v1/sessions', {headers})).json()).data).toMatchObject([
+      {sessionId: agent.sessionId, status: 'unloaded'}
     ]);
-    expect((await post(`/api/v1/agents/${agent.agentId}/archive`)).status).toBe(200);
-    expect((await (await fetch(base + '/api/v1/agents', {headers})).json()).data).toEqual([]);
+    expect((await post(`/api/v1/sessions/${agent.sessionId}/archive`)).status).toBe(200);
+    expect((await (await fetch(base + '/api/v1/sessions', {headers})).json()).data).toEqual([]);
     expect(await import('node:fs/promises').then(fs => fs.stat(path.join(dir, 'pi2web.db')))).toBeTruthy();
     await expect(
-      import('node:fs/promises').then(fs => fs.access(path.join(dir, 'agents_archive.json')))
+      import('node:fs/promises').then(fs => fs.access(path.join(dir, 'sessions_archive.json')))
     ).rejects.toThrow();
   });
   it('sends every agent state on subscribe_all and details only for the focused agent', async () => {
@@ -265,12 +261,12 @@ describe('HTTP server', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-')),
       workspaces = new WorkspaceStore(),
       workspace = workspaces.add('x', root),
-      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
-    server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
+      sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
+    server = new RemotePiServer({port: 0, dataDir: dir, workspaces, sessions});
     const first = await server.auth.init(),
       address = await server.start(),
-      agent = await agents.create(workspace.id),
-      other = await agents.create(workspace.id);
+      agent = await sessions.create(workspace.id),
+      other = await sessions.create(workspace.id);
     const ws = new WebSocket(`ws://127.0.0.1:${address!.port}/api/v1/ws`, {
       headers: {authorization: `Bearer ${first.token}`}
     });
@@ -283,30 +279,33 @@ describe('HTTP server', () => {
         .then(() => messages.find(predicate));
     ws.send(JSON.stringify({type: 'subscribe_all'}));
     const subscribed = await waitFor(m => m.type === 'subscribed_all');
-    expect(subscribed).toMatchObject({protocolVersion: 3, serverTime: expect.any(Number)});
+    expect(subscribed).toMatchObject({protocolVersion: 4, serverTime: expect.any(Number)});
     expect(
       messages
-        .filter(m => m.type === 'agent_state')
-        .map(m => m.agentId)
+        .filter(m => m.type === 'session_state')
+        .map(m => m.sessionId)
         .sort()
-    ).toEqual([agent.agentId, other.agentId].sort());
-    ws.send(JSON.stringify({type: 'focus', agentId: agent.agentId}));
-    expect(await waitFor(m => m.type === 'focus_state')).toMatchObject({agentId: agent.agentId, live: null});
-    await agents.command(agent.agentId, 'prompt', 'hello');
-    await agents.command(other.agentId, 'prompt', 'elsewhere');
+    ).toEqual([agent.sessionId, other.sessionId].sort());
+    ws.send(JSON.stringify({type: 'focus', sessionId: agent.sessionId}));
+    expect(await waitFor(m => m.type === 'focus_state')).toMatchObject({
+      sessionId: agent.sessionId,
+      live: null
+    });
+    await sessions.command(agent.sessionId, 'prompt', 'hello');
+    await sessions.command(other.sessionId, 'prompt', 'elsewhere');
     await waitFor(m => m.type === 'items' && m.clearLive);
     await waitFor(
-      m => m.type === 'agent_event' && m.agentId === other.agentId && m.event.type === 'agent_end'
+      m => m.type === 'session_event' && m.sessionId === other.sessionId && m.event.type === 'agent_end'
     );
     // Overview events carry no transcript; details arrive only for the focused agent.
-    expect(messages.filter(m => m.type === 'agent_event').map(m => m.event.type)).not.toContain(
+    expect(messages.filter(m => m.type === 'session_event').map(m => m.event.type)).not.toContain(
       'message_end'
     );
     const details = messages.filter(m => ['delta', 'items'].includes(m.type));
-    expect(details.every(m => m.agentId === agent.agentId)).toBe(true);
+    expect(details.every(m => m.sessionId === agent.sessionId)).toBe(true);
     expect(details.find(m => m.type === 'delta')).toEqual({
       type: 'delta',
-      agentId: agent.agentId,
+      sessionId: agent.sessionId,
       kind: 'text',
       delta: 'Mock response: hello'
     });

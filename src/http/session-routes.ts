@@ -1,6 +1,6 @@
 import type http from 'node:http';
 import {listMcpServers, setMcpServerEnabled} from '../mcp.js';
-import type {Sessions} from '../sessions.js';
+import {readSessionId, type Sessions} from '../sessions.js';
 import type {MetadataStore} from '../metadata-store.js';
 import type {AgentTemplateStore} from '../agent-templates.js';
 import type {Workspace, WorkspaceStore} from '../workspaces.js';
@@ -10,25 +10,25 @@ import type {SessionNamer} from '../session-namer.js';
 import {json} from './utils.js';
 
 export type SessionRouteContext = {
-  agents: Sessions;
+  sessions: Sessions;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
   workspaces: WorkspaceStore;
-  onAgentRemoved?: (agentId: string) => void;
-  /** Cross-agent communication was turned off: the Agent's completion watches end. */
-  onCrossAgentDisabled?: (agentId: string) => void;
+  onSessionRemoved?: (sessionId: string) => void;
+  /** Cross-agent communication was turned off: the session's completion watches end. */
+  onCrossAgentDisabled?: (sessionId: string) => void;
   voice?: VoiceManager;
   sottoStt: SottoSttService;
   sessionNamer?: SessionNamer;
   ensureSessionIndex(workspace: Workspace, cwd: string, force?: boolean): Promise<void>;
-  indexAgentSession(agentId: string): Promise<void>;
+  indexOpenSession(sessionId: string): Promise<void>;
   /** Adds what a person typed to the shared composer history. Never throws. */
   recordPrompt?(text: string): void;
   body(): Promise<any>;
   binaryBody(): Promise<Buffer>;
 };
 
-/** Handles `/api/v1/agents/**`. Returns undefined when the request is not an Agent route. */
+/** Handles `/api/v1/models` and `/api/v1/sessions/**`. Returns false for any other route. */
 export async function handleSessionRoutes(
   ctx: SessionRouteContext,
   req: http.IncomingMessage,
@@ -40,15 +40,15 @@ export async function handleSessionRoutes(
     json(res, status, data);
     return true;
   };
-  if (req.method === 'GET' && u.pathname === '/api/v1/agents/models') {
+  if (req.method === 'GET' && u.pathname === '/api/v1/models') {
     const workspaceId = u.searchParams.get('workspaceId') ?? '',
       relativeCwd = u.searchParams.get('relativeCwd') ?? '.';
-    return send(200, {data: await ctx.agents.capabilityPreview(workspaceId, relativeCwd)});
+    return send(200, {data: await ctx.sessions.capabilityPreview(workspaceId, relativeCwd)});
   }
-  // The list carries which template an Agent uses but not its text; GET /agents/:id/system-prompt has the full prompt.
-  if (req.method === 'GET' && u.pathname === '/api/v1/agents')
+  // The list carries which template a session uses but not its text; GET /sessions/:id/system-prompt has the full prompt.
+  if (req.method === 'GET' && u.pathname === '/api/v1/sessions')
     return send(200, {
-      data: ctx.agents
+      data: ctx.sessions
         .list()
         .map(({template, ...record}) =>
           template
@@ -56,7 +56,7 @@ export async function handleSessionRoutes(
             : record
         )
     });
-  if (req.method === 'POST' && u.pathname === '/api/v1/agents') {
+  if (req.method === 'POST' && u.pathname === '/api/v1/sessions') {
     const b = await ctx.body();
     if (b.crossAgent !== undefined && typeof b.crossAgent !== 'boolean')
       throw Object.assign(new Error('crossAgent must be a boolean'), {code: 'INVALID_REQUEST'});
@@ -66,15 +66,18 @@ export async function handleSessionRoutes(
       if (!workspace) throw Object.assign(new Error('Workspace not found'), {code: 'WORKSPACE_NOT_FOUND'});
       const cwd = await ctx.workspaces.resolve(workspace, b.relativeCwd ?? '.');
       await ctx.ensureSessionIndex(workspace, cwd);
-      if (!ctx.metadata.hasSession(cwd, b.sessionFile))
+      if (!ctx.metadata.hasSessionFile(cwd, b.sessionFile))
         throw Object.assign(new Error('Session is not valid for cwd'), {code: 'SESSION_NOT_FOUND'});
       sessionFile = b.sessionFile;
+      // Already open: the same session, unchanged.
+      const open = ctx.sessions.find(readSessionId(b.sessionFile), b.sessionFile);
+      if (open) return send(200, {data: {...open.record}});
     }
     if (b.templateId !== undefined && b.templateId !== null && typeof b.templateId !== 'string')
       throw Object.assign(new Error('templateId must be a string'), {code: 'INVALID_REQUEST'});
-    // The template is copied now; later edits to the template file do not affect this Agent.
+    // The template is copied now; later edits to the template file do not affect this session.
     const template = b.templateId ? ctx.templates.snapshot(b.templateId) : undefined;
-    const agent = await ctx.agents.create(b.workspaceId, b.relativeCwd ?? '.', sessionFile, {
+    const session = await ctx.sessions.create(b.workspaceId, b.relativeCwd ?? '.', sessionFile, {
       template,
       crossAgent: b.crossAgent === true
     });
@@ -84,66 +87,65 @@ export async function handleSessionRoutes(
           throw Object.assign(new Error('model.provider and model.modelId are required'), {
             code: 'INVALID_REQUEST'
           });
-        await ctx.agents.setModel(agent.agentId, b.model.provider, b.model.modelId, true);
+        await ctx.sessions.setModel(session.sessionId, b.model.provider, b.model.modelId, true);
       }
       if (b.sessionName !== undefined) {
         if (typeof b.sessionName !== 'string')
           throw Object.assign(new Error('sessionName must be a string'), {code: 'INVALID_REQUEST'});
-        await ctx.agents.setSessionName(agent.agentId, b.sessionName);
+        await ctx.sessions.setSessionName(session.sessionId, b.sessionName);
       }
-      const configured = ctx.agents.get(agent.agentId).record;
-      ctx.metadata.saveAgent(configured);
+      const configured = ctx.sessions.get(session.sessionId).record;
+      ctx.metadata.saveSession(configured);
       return send(201, {data: {...configured}});
     } catch (error) {
-      await ctx.agents.remove(agent.agentId).catch(() => {});
+      await ctx.sessions.remove(session.sessionId).catch(() => {});
       throw error;
     }
   }
-  if (parts[2] === 'agents') {
-    const id = parts[3];
-    if (req.method === 'GET' && parts.length === 4) return send(200, {data: ctx.agents.get(id).record});
+  if (parts[2] === 'sessions' && parts.length >= 4) {
+    const id = decodeURIComponent(parts[3]);
+    if (req.method === 'GET' && parts.length === 4) return send(200, {data: ctx.sessions.get(id).record});
     if (req.method === 'DELETE' && parts.length === 4) {
-      await ctx.agents.dispose(id);
-      ctx.metadata.saveAgent(ctx.agents.get(id).record);
+      await ctx.sessions.dispose(id);
+      ctx.metadata.saveSession(ctx.sessions.get(id).record);
       return send(200, {data: {stopped: true}});
     }
     if (req.method === 'POST' && parts[4] === 'archive') {
-      const record = await ctx.agents.archive(id);
-      ctx.metadata.archiveAgent(record);
-      ctx.onAgentRemoved?.(id);
+      const record = await ctx.sessions.archive(id);
+      ctx.metadata.archiveSession(record);
+      ctx.onSessionRemoved?.(id);
       return send(200, {data: {archived: true}});
     }
-    if (req.method === 'GET' && parts[4] === 'state') return send(200, {data: await ctx.agents.state(id)});
+    if (req.method === 'GET' && parts[4] === 'state') return send(200, {data: await ctx.sessions.state(id)});
     if (req.method === 'GET' && parts[4] === 'timeline' && parts.length === 5)
       return send(200, {
-        data: await ctx.agents.timeline(
+        data: await ctx.sessions.timeline(
           id,
           Number(u.searchParams.get('limit') ?? 50),
           u.searchParams.get('before') ?? undefined
         )
       });
     if (req.method === 'GET' && parts[4] === 'voice-correction-context' && parts.length === 5)
-      return send(200, {data: await ctx.agents.voiceCorrectionContext(id)});
+      return send(200, {data: await ctx.sessions.voiceCorrectionContext(id)});
     if (req.method === 'GET' && parts[4] === 'fork-points' && parts.length === 5)
-      return send(200, {data: await ctx.agents.forkPoints(id)});
+      return send(200, {data: await ctx.sessions.forkPoints(id)});
     if (req.method === 'GET' && parts[4] === 'performance' && parts.length === 5)
-      return send(200, {data: await ctx.agents.performance(id)});
-    // /agents/:id/sessions/:sessionId/items/:itemId — items never change, and the session is part of the
-    // URL so a cached body is never served for another one: let the browser keep it for good.
-    if (req.method === 'GET' && parts[4] === 'sessions' && parts[6] === 'items' && parts.length === 8) {
-      const detail = await ctx.agents.item(id, decodeURIComponent(parts[5]), decodeURIComponent(parts[7]));
+      return send(200, {data: await ctx.sessions.performance(id)});
+    // /sessions/:id/items/:itemId — items of a session never change: let the browser keep them for good.
+    if (req.method === 'GET' && parts[4] === 'items' && parts.length === 6) {
+      const detail = await ctx.sessions.item(id, decodeURIComponent(parts[5]));
       res.setHeader('cache-control', 'private, max-age=31536000, immutable');
       return send(200, {data: detail});
     }
     if (req.method === 'GET' && parts[4] === 'system-prompt')
-      return send(200, {data: await ctx.agents.systemPrompt(id)});
+      return send(200, {data: await ctx.sessions.systemPrompt(id)});
     if (req.method === 'POST' && parts[4] === 'system-prompt') {
       const b = await ctx.body();
       if (b.templateId !== undefined && typeof b.templateId !== 'string')
         throw Object.assign(new Error('templateId must be a string'), {code: 'INVALID_REQUEST'});
       const template = b.templateId ? ctx.templates.snapshot(b.templateId) : undefined;
-      const record = await ctx.agents.setTemplate(id, template, candidate =>
-        ctx.metadata.commitAgentTemplate(candidate)
+      const record = await ctx.sessions.setTemplate(id, template, candidate =>
+        ctx.metadata.commitSessionTemplate(candidate)
       );
       return send(200, {data: {template: record.template ?? null}});
     }
@@ -152,56 +154,54 @@ export async function handleSessionRoutes(
       const b = await ctx.body();
       if (typeof b.enabled !== 'boolean')
         throw Object.assign(new Error('enabled must be a boolean'), {code: 'INVALID_REQUEST'});
-      const record = await ctx.agents.setCrossAgent(id, b.enabled);
-      ctx.metadata.saveAgent(record);
+      const record = await ctx.sessions.setCrossAgent(id, b.enabled);
+      ctx.metadata.saveSession(record);
       if (!record.crossAgent) ctx.onCrossAgentDisabled?.(id);
       return send(200, {data: {crossAgent: record.crossAgent}});
     }
     if (req.method === 'GET' && parts[4] === 'capabilities')
-      return send(200, {data: await ctx.agents.capabilities(id)});
-    if (req.method === 'GET' && parts[4] === 'session')
-      return send(200, {
-        data:
-          u.searchParams.get('summary') === 'true'
-            ? await ctx.agents.sessionInfo(id)
-            : await ctx.agents.session(id)
-      });
+      return send(200, {data: await ctx.sessions.capabilities(id)});
+    // The whole tree (every branch) of the session, and a summary: name, file, stats, context usage.
+    if (req.method === 'GET' && parts[4] === 'tree' && parts.length === 5)
+      return send(200, {data: await ctx.sessions.tree(id)});
+    if (req.method === 'GET' && parts[4] === 'info' && parts.length === 5)
+      return send(200, {data: await ctx.sessions.sessionInfo(id)});
     if (req.method === 'POST' && parts[4] === 'compact') {
       const b = await ctx.body();
-      return send(200, {data: await ctx.agents.compact(id, b.instructions)});
+      return send(200, {data: await ctx.sessions.compact(id, b.instructions)});
     }
     if (req.method === 'POST' && parts[4] === 'model') {
       const b = await ctx.body();
       // A model the user picks becomes the default of the next new session.
-      await ctx.agents.setModel(id, b.provider, b.modelId, true);
-      return send(200, {data: await ctx.agents.capabilities(id)});
+      await ctx.sessions.setModel(id, b.provider, b.modelId, true);
+      return send(200, {data: await ctx.sessions.capabilities(id)});
     }
     if (req.method === 'POST' && parts[4] === 'thinking') {
       const b = await ctx.body();
-      await ctx.agents.setThinkingLevel(id, b.level);
-      return send(200, {data: await ctx.agents.capabilities(id)});
+      await ctx.sessions.setThinkingLevel(id, b.level);
+      return send(200, {data: await ctx.sessions.capabilities(id)});
     }
-    if (req.method === 'POST' && parts[4] === 'session-name') {
+    if (req.method === 'POST' && parts[4] === 'name') {
       const b = await ctx.body();
-      await ctx.agents.setSessionName(id, b.name);
-      const summary = await ctx.agents.sessionInfo(id),
-        record = ctx.agents.get(id).record;
-      ctx.metadata.saveAgent(record);
-      ctx.metadata.upsertSessionFromAgent(record, summary);
+      await ctx.sessions.setSessionName(id, b.name);
+      const summary = await ctx.sessions.sessionInfo(id),
+        record = ctx.sessions.get(id).record;
+      ctx.metadata.saveSession(record);
+      ctx.metadata.upsertSessionFile(record, summary);
       return send(200, {data: summary});
     }
     if (req.method === 'POST' && parts[4] === 'navigate') {
       const b = await ctx.body();
-      return send(200, {data: await ctx.agents.navigate(id, b.entryId)});
+      return send(200, {data: await ctx.sessions.navigate(id, b.entryId)});
     }
     if (req.method === 'POST' && parts[4] === 'fork') {
       const b = await ctx.body();
-      const agent = await ctx.agents.fork(id, b.entryId);
-      ctx.metadata.saveAgent(agent.agent);
-      return send(201, {data: agent});
+      const fork = await ctx.sessions.fork(id, b.entryId);
+      ctx.metadata.saveSession(fork.session);
+      return send(201, {data: fork});
     }
     if (req.method === 'GET' && parts[4] === 'commands')
-      return send(200, {data: await ctx.agents.listCommands(id)});
+      return send(200, {data: await ctx.sessions.listCommands(id)});
     if (req.method === 'POST' && parts[4] === 'bash') {
       const b = await ctx.body();
       if (typeof b.command !== 'string')
@@ -211,23 +211,23 @@ export async function handleSessionRoutes(
       if (command.length > 8000)
         throw Object.assign(new Error('command is too long'), {code: 'INVALID_REQUEST'});
       ctx.recordPrompt?.(`${b.excludeFromContext === true ? '!!' : '!'}${command}`);
-      const result = await ctx.agents.runBash(id, command, b.excludeFromContext === true);
-      ctx.metadata.scheduleAgent(ctx.agents.get(id).record);
+      const result = await ctx.sessions.runBash(id, command, b.excludeFromContext === true);
+      ctx.metadata.scheduleSession(ctx.sessions.get(id).record);
       return send(200, {data: result});
     }
     // Safe pause: POST asks the running turn to stop before its next model request; DELETE withdraws that.
     if (parts[4] === 'pause' && (req.method === 'POST' || req.method === 'DELETE')) {
-      if (req.method === 'POST') await ctx.agents.requestPause(id);
-      else await ctx.agents.cancelPause(id);
+      if (req.method === 'POST') await ctx.sessions.requestPause(id);
+      else await ctx.sessions.cancelPause(id);
       return send(200, {data: {success: true}});
     }
     if (req.method === 'POST' && parts[4] === 'bash-abort') {
-      await ctx.agents.abortBash(id);
+      await ctx.sessions.abortBash(id);
       return send(200, {data: {aborted: true}});
     }
     if (parts[4] === 'queue') {
-      if (req.method === 'GET') return send(200, {data: await ctx.agents.queue(id)});
-      if (req.method === 'DELETE') return send(200, {data: await ctx.agents.clearQueue(id)});
+      if (req.method === 'GET') return send(200, {data: await ctx.sessions.queue(id)});
+      if (req.method === 'DELETE') return send(200, {data: await ctx.sessions.clearQueue(id)});
       if (req.method === 'POST' && parts[5] === 'move') {
         const {from, index, expected} = await ctx.body();
         if (
@@ -237,11 +237,11 @@ export async function handleSessionRoutes(
           typeof expected !== 'string'
         )
           throw Object.assign(new Error('from, index and expected are required'), {code: 'INVALID_REQUEST'});
-        return send(200, {data: await ctx.agents.moveQueue(id, from, index, expected)});
+        return send(200, {data: await ctx.sessions.moveQueue(id, from, index, expected)});
       }
     }
     if (parts[4] === 'mcp') {
-      const cwd = ctx.agents.get(id).record.cwd;
+      const cwd = ctx.sessions.get(id).record.cwd;
       if (req.method === 'GET') return send(200, {data: listMcpServers(cwd)});
       if (req.method === 'POST') {
         const b = await ctx.body();
@@ -252,11 +252,11 @@ export async function handleSessionRoutes(
     }
     if (req.method === 'POST' && parts[4] === 'extension-response') {
       const b = await ctx.body();
-      await ctx.agents.extensionResponse(id, b.requestId, b.value);
+      await ctx.sessions.extensionResponse(id, b.requestId, b.value);
       return send(200, {data: {success: true}});
     }
     if (req.method === 'POST' && parts[4] === 'transcribe') {
-      ctx.agents.get(id);
+      ctx.sessions.get(id);
       const mime = String(req.headers['content-type'] ?? 'audio/webm').split(';')[0];
       if (ctx.sottoStt.getSettings().enabled) {
         if (mime !== 'application/octet-stream')
@@ -276,10 +276,10 @@ export async function handleSessionRoutes(
         ctx.voice?.recordUserPrompt(id, String(b.message ?? ''));
         ctx.sessionNamer?.recordUserPrompt(id, String(b.message ?? ''));
       }
-      const disposition = await ctx.agents.submitCommand(id, parts[4] as any, b.message ?? '');
-      const record = ctx.agents.get(id).record;
-      ctx.metadata.scheduleAgent(record);
-      if (parts[4] === 'prompt') void ctx.indexAgentSession(id);
+      const disposition = await ctx.sessions.submitCommand(id, parts[4] as any, b.message ?? '');
+      const record = ctx.sessions.get(id).record;
+      ctx.metadata.scheduleSession(record);
+      if (parts[4] === 'prompt') void ctx.indexOpenSession(id);
       return send(200, {data: {success: true, disposition}});
     }
   }

@@ -8,7 +8,7 @@ const forkSource = source.slice(
   source.indexOf('  async function revert(')
 );
 const navigateSource = source.slice(
-  source.indexOf('  async function navigateAgent('),
+  source.indexOf('  async function navigateSession('),
   source.indexOf('  const performanceTime =')
 );
 const revertSource = source.slice(
@@ -43,12 +43,12 @@ function node(): any {
 }
 
 function setup(data: object[] = points) {
-  const source = {agentId: 'bk:source', backendId: 'bk'},
-    forked = {agentId: 'bk:fork', backendId: 'bk'};
-  const requestAgent = vi.fn(async () => data);
-  const postAgent = vi.fn(async () => ({agent: {agentId: 'fork'}, selectedText: 'second'}));
+  const source = {sessionKey: 'bk:source', backendId: 'bk'},
+    forked = {sessionKey: 'bk:fork', backendId: 'bk'};
+  const requestSession = vi.fn(async () => data);
+  const postSession = vi.fn(async () => ({session: {sessionId: 'fork'}, selectedText: 'second'}));
   const order: string[] = [];
-  const selectAgent = opening(order);
+  const selectSession = opening(order);
   const prependInput = vi.fn(() => order.push('input'));
   const toast = vi.fn();
   let dialog: any;
@@ -60,15 +60,15 @@ function setup(data: object[] = points) {
     return value();
   });
   const api = runInNewContext(`${forkSource}\n({forkLatest, showForkDialog})`, {
-    requestAgent,
-    postAgent,
-    selectAgent,
+    requestSession,
+    postSession,
+    selectSession,
     prependInput,
     toast,
     modal,
     stampNewItem: vi.fn(() => forked),
     autoBindNewSession: vi.fn(() => null),
-    refreshAgents: vi.fn(async () => {}),
+    refreshSessions: vi.fn(async () => {}),
     document: {createElement: node},
     esc: (text: string) => text
   });
@@ -76,9 +76,9 @@ function setup(data: object[] = points) {
     api,
     source,
     forked,
-    requestAgent,
-    postAgent,
-    selectAgent,
+    requestSession,
+    postSession,
+    selectSession,
     prependInput,
     toast,
     order,
@@ -91,23 +91,23 @@ describe('fork from the Session context menu', () => {
   it('lists the fork points, preselects the newest and forks it unless another one is picked', async () => {
     const h = setup();
     await h.api.showForkDialog(h.source);
-    expect(h.requestAgent).toHaveBeenCalledWith('bk:source', '/fork-points');
+    expect(h.requestSession).toHaveBeenCalledWith('bk:source', '/fork-points');
     const list = h.dialog().children[1];
     expect(list.children.map((button: any) => button.className)).toEqual(['choice selected', 'choice']);
     expect(list.children[0].innerHTML).toMatch(/^second<small>.+ · 最新<\/small>$/);
     expect(list.children[1].innerHTML).toBe('(无文字内容)<small></small>');
-    expect(h.postAgent).toHaveBeenLastCalledWith('bk:source', '/fork', {entryId: 'u2'});
+    expect(h.postSession).toHaveBeenLastCalledWith('bk:source', '/fork', {entryId: 'u2'});
 
     h.onChoose(list => list.children[1].onclick());
     await h.api.showForkDialog(h.source);
-    expect(h.postAgent).toHaveBeenLastCalledWith('bk:source', '/fork', {entryId: 'u1'});
+    expect(h.postSession).toHaveBeenLastCalledWith('bk:source', '/fork', {entryId: 'u1'});
   });
 
   it('forks the newest user message directly, opens the new Session and puts the message back', async () => {
     const h = setup();
     await h.api.forkLatest(h.source);
-    expect(h.postAgent).toHaveBeenCalledWith('bk:source', '/fork', {entryId: 'u2'});
-    expect(h.selectAgent).toHaveBeenCalledWith(h.forked);
+    expect(h.postSession).toHaveBeenCalledWith('bk:source', '/fork', {entryId: 'u2'});
+    expect(h.selectSession).toHaveBeenCalledWith(h.forked);
     expect(h.prependInput).toHaveBeenCalledWith('second');
     // The message lands while the fork is the selected Session, not after it finished loading.
     expect(h.order).toEqual(['select', 'input', 'loaded']);
@@ -117,7 +117,7 @@ describe('fork from the Session context menu', () => {
     const h = setup([]);
     await h.api.forkLatest(h.source);
     await h.api.showForkDialog(h.source);
-    expect(h.postAgent).not.toHaveBeenCalled();
+    expect(h.postSession).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('这个 Session 还没有用户消息，无法 Fork');
   });
 });
@@ -130,19 +130,19 @@ describe('Undo', () => {
           order.push(`input ${text}`);
         }
       };
-    const {navigateAgent} = runInNewContext(
+    const {navigateSession} = runInNewContext(
       `${navigateSource}
-({navigateAgent})`,
+({navigateSession})`,
       {
-        state: {agent: {agentId: 'bk:a'}},
+        state: {session: {sessionKey: 'bk:a'}},
         cancelVoiceRecording: vi.fn(),
-        postAgent: vi.fn(async () => ({editorText: 'edit me'})),
-        selectAgent: opening(order),
+        postSession: vi.fn(async () => ({editorText: 'edit me'})),
+        selectSession: opening(order),
         $: () => input,
         toast: vi.fn()
       }
     );
-    await navigateAgent('entry');
+    await navigateSession('entry');
     expect(order).toEqual(['select', 'input edit me', 'loaded']);
   });
 
@@ -167,20 +167,20 @@ describe('Undo', () => {
         entry('a3', 'u3', 'assistant')
       ]
     };
-    const navigateAgent = vi.fn(async () => {});
+    const navigateSession = vi.fn(async () => {});
     const {revert} = runInNewContext(`${revertSource}\n({revert})`, {
-      state: {agent: {agentId: 'bk:a'}},
-      requestAgent: vi.fn(async () => session),
+      state: {session: {sessionKey: 'bk:a'}},
+      requestSession: vi.fn(async () => session),
       shortcuts: {focusedItemId: () => focused},
       entryOf: (itemId: string) => itemId.slice(0, itemId.lastIndexOf('.')),
       modal: vi.fn(async (_title: string, build: (body: any) => () => unknown) => build(node())()),
       document: {createElement: node},
       textContent: (content: string) => content,
       esc: (text: string) => text,
-      navigateAgent,
+      navigateSession,
       toast: vi.fn()
     });
-    return revert().then(() => navigateAgent);
+    return revert().then(() => navigateSession);
   }
 
   it('preselects your message of the focused round, else the last round of the current branch', async () => {

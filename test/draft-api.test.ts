@@ -58,14 +58,14 @@ describe('draft-only voice client API', () => {
     });
     expect(draft.status).toBe(200);
     expect(draft.json.data).toMatchObject({delivered: 1, queued: true, mode: 'replace'});
-    expect(draft.json.data).not.toHaveProperty('agentId');
+    expect(draft.json.data).not.toHaveProperty('sessionId');
     await wait();
     const [event] = ui.msgs.filter(m => m.type === 'draft_event');
     expect(event).toMatchObject({
       draft: {text: '请检查这段文字', mode: 'replace', source: 'sotto'},
       replay: false
     });
-    expect(event.draft).not.toHaveProperty('agentId');
+    expect(event.draft).not.toHaveProperty('sessionId');
     expect(Check(schema, event)).toBe(true);
     ui.ws.close();
   });
@@ -108,25 +108,25 @@ describe('draft-only voice client API', () => {
     for (const payload of [
       {text: ' '},
       {text: 'x', mode: 'invalid'},
-      {text: 'x', agentId: 'some-agent'},
+      {text: 'x', sessionId: 'some-session'},
       {text: 'x', target: '1'}
     ])
       expect((await call(voiceToken, 'POST', '/api/v1/draft', payload)).status).toBe(400);
     expect((await call(voiceToken, 'POST', '/api/v1/draft', {text: 'x'.repeat(20001)})).status).toBe(413);
     for (const [method, url] of [
-      ['GET', '/api/v1/agents'],
+      ['GET', '/api/v1/sessions'],
       ['GET', '/api/v1/session-aliases'],
       ['GET', '/api/v1/attention'],
       ['POST', '/api/v1/session-aliases/1/prompt'],
-      ['POST', '/api/v1/agents/a1/draft'],
-      ['POST', '/api/v1/agents/a1/prompt']
+      ['POST', '/api/v1/sessions/a1/draft'],
+      ['POST', '/api/v1/sessions/a1/prompt']
     ])
       expect(
         (await call(voiceToken, method, url, method === 'POST' ? {text: 'x', message: 'x'} : undefined))
           .status,
         `${method} ${url}`
       ).toBe(403);
-    expect((await call(fullToken, 'POST', '/api/v1/agents/a1/draft', {text: 'x'})).status).toBe(404);
+    expect((await call(fullToken, 'POST', '/api/v1/sessions/a1/draft', {text: 'x'})).status).toBe(404);
     expect((await call(voiceToken, 'GET', '/api/v1/system/status')).status).toBe(200);
     const ws = new WebSocket(base.replace('http', 'ws') + '/api/v1/ws', [`access-token.${voiceToken}`]);
     const rejected = await new Promise<number>((resolve, reject) => {

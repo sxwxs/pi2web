@@ -35,7 +35,7 @@
   };
   const BUSY_LIGHT = {effect: EFFECT_BREATH, speed: 0.15};
 
-  // The server maintains each Agent's activity (see src/activity.ts); lights only map it.
+  // The server maintains each session's activity (see src/activity.ts); lights only map it.
   const activityPhase = activity => {
     const kind = activity?.phase?.kind;
     if (!activity) return 'idle';
@@ -85,7 +85,7 @@
       this.queue = Promise.resolve();
       this.pending = new Map();
       this.assembler = new JsonLineAssembler();
-      this.agents = new Map();
+      this.sessions = new Map();
       this.activities = new Map();
       this.sentLights = new Map();
       this.lastPress = new Map();
@@ -105,10 +105,10 @@
         return new Map(
           parsed.flatMap(item => {
             const slot = Number(item?.slot),
-              agentId = String(item?.agentId || ''),
+              sessionKey = String(item?.sessionKey || item?.agentId || ''),
               color = normalizeColor(item?.color);
-            return Number.isInteger(slot) && slot >= 0 && slot < 6 && agentId && color
-              ? [[slot, {agentId, color}]]
+            return Number.isInteger(slot) && slot >= 0 && slot < 6 && sessionKey && color
+              ? [[slot, {sessionKey, color}]]
               : [];
           })
         );
@@ -129,8 +129,8 @@
     getBindings() {
       return [...this.bindings].sort(([a], [b]) => a - b).map(([slot, value]) => ({slot, ...value}));
     }
-    getBinding(agentId) {
-      return this.getBindings().find(binding => binding.agentId === agentId) || null;
+    getBinding(sessionKey) {
+      return this.getBindings().find(binding => binding.sessionKey === sessionKey) || null;
     }
     getSlot(slot) {
       const value = this.bindings.get(Number(slot));
@@ -145,77 +145,78 @@
       return PALETTE.find(color => !used.has(color)) || PALETTE[this.bindings.size % PALETTE.length];
     }
 
-    bind(agentId, slot, color = this.nextColor()) {
+    bind(sessionKey, slot, color = this.nextColor()) {
       slot = Number(slot);
       color = normalizeColor(color);
-      if (!agentId || !Number.isInteger(slot) || slot < 0 || slot > 5 || !color)
+      if (!sessionKey || !Number.isInteger(slot) || slot < 0 || slot > 5 || !color)
         throw Error('无效的键盘绑定');
       const occupied = this.bindings.get(slot);
-      if (occupied && occupied.agentId !== agentId) throw Error(`按键 ${slot + 1} 已被其他 Session 使用`);
+      if (occupied && occupied.sessionKey !== sessionKey)
+        throw Error(`按键 ${slot + 1} 已被其他 Session 使用`);
       for (const [boundSlot, binding] of this.bindings)
-        if (binding.agentId === agentId) this.bindings.delete(boundSlot);
-      this.bindings.set(slot, {agentId, color});
+        if (binding.sessionKey === sessionKey) this.bindings.delete(boundSlot);
+      this.bindings.set(slot, {sessionKey, color});
       this.saveBindings();
       return this.getSlot(slot);
     }
 
-    autoBind(agentId) {
-      const existing = this.getBinding(agentId);
+    autoBind(sessionKey) {
+      const existing = this.getBinding(sessionKey);
       if (existing) return existing;
       const slot = this.getFreeSlots()[0];
-      return slot === undefined ? null : this.bind(agentId, slot, this.nextColor());
+      return slot === undefined ? null : this.bind(sessionKey, slot, this.nextColor());
     }
 
-    unbind(agentId) {
-      const entry = [...this.bindings].find(([, binding]) => binding.agentId === agentId);
+    unbind(sessionKey) {
+      const entry = [...this.bindings].find(([, binding]) => binding.sessionKey === sessionKey);
       if (!entry) return false;
       this.bindings.delete(entry[0]);
       this.saveBindings();
       return true;
     }
 
-    setColor(agentId, color) {
+    setColor(sessionKey, color) {
       color = normalizeColor(color);
-      const entry = [...this.bindings].find(([, binding]) => binding.agentId === agentId);
+      const entry = [...this.bindings].find(([, binding]) => binding.sessionKey === sessionKey);
       if (!entry || !color) throw Error('无效的 Session 颜色');
       entry[1].color = color;
       this.saveBindings();
       return {slot: entry[0], ...entry[1]};
     }
 
-    setAgents(agents) {
-      this.agents = new Map((agents || []).map(agent => [agent.agentId, agent]));
-      for (const agentId of this.activities.keys()) this.reconcileActivity(agentId);
+    setSessions(sessions) {
+      this.sessions = new Map((sessions || []).map(session => [session.sessionKey, session]));
+      for (const sessionKey of this.activities.keys()) this.reconcileActivity(sessionKey);
       this.syncLights().catch(error => this.fail(error));
     }
 
-    /** An Agent's status, with its server activity when the update carries one. */
-    updateAgent(agent) {
-      if (!agent?.agentId) return;
-      this.agents.set(agent.agentId, agent);
-      if (agent.activity) this.activities.set(agent.agentId, agent.activity);
-      this.reconcileActivity(agent.agentId);
+    /** A session's status, with its server activity when the update carries one. */
+    updateSession(session) {
+      if (!session?.sessionKey) return;
+      this.sessions.set(session.sessionKey, session);
+      if (session.activity) this.activities.set(session.sessionKey, session.activity);
+      this.reconcileActivity(session.sessionKey);
       this.syncLights().catch(error => this.fail(error));
     }
 
-    setActivity(agentId, activity) {
-      this.activities.set(agentId, activity);
-      this.reconcileActivity(agentId);
+    setActivity(sessionKey, activity) {
+      this.activities.set(sessionKey, activity);
+      this.reconcileActivity(sessionKey);
       this.syncLights().catch(error => this.fail(error));
     }
 
-    reconcileActivity(agentId) {
-      const status = this.agents.get(agentId)?.status;
+    reconcileActivity(sessionKey) {
+      const status = this.sessions.get(sessionKey)?.status;
       if (
         !status ||
         ['unloaded', 'stopped', 'error'].includes(status) ||
-        activityPhase(this.activities.get(agentId)) === 'idle'
+        activityPhase(this.activities.get(sessionKey)) === 'idle'
       )
-        this.activities.delete(agentId);
+        this.activities.delete(sessionKey);
     }
 
-    isBusy(agentId) {
-      return BUSY_STATUSES.has(this.agents.get(agentId)?.status);
+    isBusy(sessionKey) {
+      return BUSY_STATUSES.has(this.sessions.get(sessionKey)?.status);
     }
 
     collection(device) {
@@ -403,13 +404,13 @@
 
     lightState(slot) {
       const binding = this.bindings.get(slot),
-        active = Boolean(binding && this.agents.has(binding.agentId));
+        active = Boolean(binding && this.sessions.has(binding.sessionKey));
       if (!active) return {color: binding?.color || '#000000', effect: EFFECT_OFF, speed: 0};
-      const phase = activityPhase(this.activities.get(binding.agentId));
+      const phase = activityPhase(this.activities.get(binding.sessionKey));
       let animation = ACTIVITY_LIGHTS[phase];
-      if (!animation && this.agents.get(binding.agentId)?.status === 'waiting_for_user')
+      if (!animation && this.sessions.get(binding.sessionKey)?.status === 'waiting_for_user')
         animation = ACTIVITY_LIGHTS.waiting;
-      if (!animation && this.isBusy(binding.agentId)) animation = BUSY_LIGHT;
+      if (!animation && this.isBusy(binding.sessionKey)) animation = BUSY_LIGHT;
       return {color: binding.color, effect: animation?.effect || EFFECT_SOLID, speed: animation?.speed || 0};
     }
 

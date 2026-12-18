@@ -32,13 +32,13 @@ async function setup() {
     root = await mkdtemp(path.join(tmpdir(), 'remote-pi-queue-ws-'));
   const workspaces = new WorkspaceStore(),
     backends: HeldBackend[] = [];
-  const agents = new Sessions(workspaces, (id, cwd) => {
-    const backend = new HeldBackend(id, cwd);
+  const sessions = new Sessions(workspaces, (cwd, options) => {
+    const backend = new HeldBackend(cwd, options);
     backends.push(backend);
     runningBackends.push(backend);
     return backend;
   });
-  server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
+  server = new RemotePiServer({port: 0, dataDir: dir, workspaces, sessions});
   const {token} = await server.auth.init(),
     address = await server.start(),
     base = `http://127.0.0.1:${address!.port}`;
@@ -46,16 +46,16 @@ async function setup() {
   const post = (url: string, body = {}) =>
     fetch(base + url, {method: 'POST', headers, body: JSON.stringify(body)});
   const workspace = (await (await post('/api/v1/workspaces', {label: 'x', rootPath: root})).json()).data;
-  const agent = (await (await post('/api/v1/agents', {workspaceId: workspace.id})).json()).data;
-  return {agents, agent, backends, base, token, headers, post};
+  const session = (await (await post('/api/v1/sessions', {workspaceId: workspace.id})).json()).data;
+  return {sessions, session, backends, base, token, headers, post};
 }
 
 describe('queued steering and follow-up messages', () => {
   it.each(['prompt', 'steer', 'follow-up'])(
     'acknowledges an idle HTTP %s before the running turn completes',
     async kind => {
-      const {agents, agent, backends, base, headers} = await setup();
-      const response = await fetch(`${base}/api/v1/agents/${agent.agentId}/${kind}`, {
+      const {sessions, session, backends, base, headers} = await setup();
+      const response = await fetch(`${base}/api/v1/sessions/${session.sessionId}/${kind}`, {
         method: 'POST',
         headers,
         body: JSON.stringify({message: 'work'}),
@@ -63,26 +63,26 @@ describe('queued steering and follow-up messages', () => {
       });
       expect(response.status).toBe(200);
       expect((await response.json()).data).toEqual({success: true});
-      expect(agents.get(agent.agentId)).toMatchObject({
+      expect(sessions.get(session.sessionId)).toMatchObject({
         promptPending: true,
         writes: 1,
         record: {status: 'streaming'}
       });
-      expect(await agents.queue(agent.agentId)).toEqual({steering: [], followUp: []});
+      expect(await sessions.queue(session.sessionId)).toEqual({steering: [], followUp: []});
       backends[0].release();
-      await expect.poll(() => agents.get(agent.agentId).record.status).toBe('idle');
-      expect((await agents.timeline(agent.agentId)).items.filter(item => item.kind === 'user')).toHaveLength(
-        1
-      );
+      await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('idle');
+      expect(
+        (await sessions.timeline(session.sessionId)).items.filter(item => item.kind === 'user')
+      ).toHaveLength(1);
     }
   );
 
   it('returns a preflight rejection instead of acknowledging a message that cannot run', async () => {
-    const {agent, backends, post} = await setup();
+    const {session, backends, post} = await setup();
     vi.spyOn(backends[0], 'prompt').mockRejectedValue(
       Object.assign(new Error('No API key'), {code: 'PI_MODEL_UNAVAILABLE'})
     );
-    const response = await post(`/api/v1/agents/${agent.agentId}/prompt`, {message: 'work'});
+    const response = await post(`/api/v1/sessions/${session.sessionId}/prompt`, {message: 'work'});
     expect(response.status).toBe(400);
     expect((await response.json()).error).toMatchObject({
       code: 'PI_MODEL_UNAVAILABLE',
@@ -91,7 +91,7 @@ describe('queued steering and follow-up messages', () => {
   });
 
   it('acknowledges WebSocket commands before completion and reconnects without repeating them', async () => {
-    const {agents, agent, backends, base, token} = await setup();
+    const {sessions, session, backends, base, token} = await setup();
     const prompt = vi.spyOn(backends[0], 'prompt');
     const open = async () => {
       const socket = new WebSocket(`${base.replace('http', 'ws')}/api/v1/ws`, [`access-token.${token}`]);
@@ -103,34 +103,37 @@ describe('queued steering and follow-up messages', () => {
     const first = await open();
     try {
       first.socket.send(
-        JSON.stringify({type: 'prompt', requestId: 'send-1', agentId: agent.agentId, message: 'work'})
+        JSON.stringify({type: 'prompt', requestId: 'send-1', sessionId: session.sessionId, message: 'work'})
       );
       await vi.waitFor(() =>
         expect(first.messages).toContainEqual({type: 'command_result', requestId: 'send-1', success: true})
       );
-      expect(agents.get(agent.agentId).record.status).toBe('streaming');
+      expect(sessions.get(session.sessionId).record.status).toBe('streaming');
     } finally {
       first.socket.terminate();
     }
     const resumed = await open();
     try {
       resumed.socket.send(JSON.stringify({type: 'subscribe_all'}));
-      resumed.socket.send(JSON.stringify({type: 'focus', agentId: agent.agentId}));
+      resumed.socket.send(JSON.stringify({type: 'focus', sessionId: session.sessionId}));
       await vi.waitFor(() =>
         expect(resumed.messages.some(message => message.type === 'focus_state')).toBe(true)
       );
       expect(resumed.messages).toContainEqual(
-        expect.objectContaining({type: 'agent_state', state: expect.objectContaining({status: 'streaming'})})
+        expect.objectContaining({
+          type: 'session_state',
+          state: expect.objectContaining({status: 'streaming'})
+        })
       );
       expect(prompt).toHaveBeenCalledOnce();
-      expect(await agents.queue(agent.agentId)).toEqual({steering: [], followUp: []});
+      expect(await sessions.queue(session.sessionId)).toEqual({steering: [], followUp: []});
     } finally {
       resumed.socket.terminate();
     }
   });
 
   it('continues a prompt accepted after the HTTP client disconnects, without adding a retry on reconnect', async () => {
-    const {agents, agent, backends, base, headers} = await setup();
+    const {sessions, session, backends, base, headers} = await setup();
     let accept!: () => void;
     const preflight = new Promise<void>(resolve => {
       accept = resolve;
@@ -141,7 +144,7 @@ describe('queued steering and follow-up messages', () => {
       return original(...args);
     });
     const controller = new AbortController();
-    const response = fetch(`${base}/api/v1/agents/${agent.agentId}/prompt`, {
+    const response = fetch(`${base}/api/v1/sessions/${session.sessionId}/prompt`, {
       method: 'POST',
       headers,
       body: JSON.stringify({message: 'work'}),
@@ -154,42 +157,45 @@ describe('queued steering and follow-up messages', () => {
     } finally {
       accept();
     }
-    await expect.poll(() => agents.get(agent.agentId).record.status).toBe('streaming');
-    const state = await fetch(`${base}/api/v1/agents/${agent.agentId}/state`, {headers});
+    await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('streaming');
+    const state = await fetch(`${base}/api/v1/sessions/${session.sessionId}/state`, {headers});
     expect((await state.json()).data.status).toBe('streaming');
     expect(prompt).toHaveBeenCalledOnce();
-    expect(await agents.queue(agent.agentId)).toEqual({steering: [], followUp: []});
+    expect(await sessions.queue(session.sessionId)).toEqual({steering: [], followUp: []});
   });
 
   it('reports whether a message reached the turn and exposes the queue', async () => {
-    const {agents, agent, backends, base, headers, post} = await setup();
+    const {sessions, session, backends, base, headers, post} = await setup();
     const events: AgentEvent[] = [];
-    agents.subscribeAll((agentId, published) => agentId === agent.agentId && events.push(published.event));
+    sessions.subscribeAll(
+      (sessionId, published) => sessionId === session.sessionId && events.push(published.event)
+    );
     // An idle steer must start a real turn, not report success without doing work.
-    const first = post(`/api/v1/agents/${agent.agentId}/steer`, {message: 'now'});
-    await expect.poll(() => agents.get(agent.agentId).record.status).toBe('streaming');
+    const first = post(`/api/v1/sessions/${session.sessionId}/steer`, {message: 'now'});
+    await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('streaming');
     backends[0].release();
     expect((await (await first).json()).data).toEqual({success: true});
-    await expect.poll(() => agents.get(agent.agentId).record.status).toBe('idle');
+    await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('idle');
     expect(
-      (await (await fetch(base + `/api/v1/agents/${agent.agentId}/queue`, {headers})).json()).data
+      (await (await fetch(base + `/api/v1/sessions/${session.sessionId}/queue`, {headers})).json()).data
     ).toEqual({steering: [], followUp: []});
 
-    const running = post(`/api/v1/agents/${agent.agentId}/prompt`, {message: 'work'});
-    await expect.poll(() => agents.get(agent.agentId).record.status).toBe('streaming');
+    const running = post(`/api/v1/sessions/${session.sessionId}/prompt`, {message: 'work'});
+    await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('streaming');
     expect(
-      (await (await post(`/api/v1/agents/${agent.agentId}/steer`, {message: 'redirect'})).json()).data
+      (await (await post(`/api/v1/sessions/${session.sessionId}/steer`, {message: 'redirect'})).json()).data
     ).toEqual({success: true, disposition: 'queued'});
     expect(
-      (await (await post(`/api/v1/agents/${agent.agentId}/follow-up`, {message: 'and then'})).json()).data
+      (await (await post(`/api/v1/sessions/${session.sessionId}/follow-up`, {message: 'and then'})).json())
+        .data
     ).toEqual({success: true, disposition: 'queued'});
     const queued = {steering: ['redirect'], followUp: ['and then']};
     expect(
-      (await (await fetch(base + `/api/v1/agents/${agent.agentId}/queue`, {headers})).json()).data
+      (await (await fetch(base + `/api/v1/sessions/${session.sessionId}/queue`, {headers})).json()).data
     ).toEqual(queued);
-    expect(agents.snapshotState(agent.agentId).activity.queue).toEqual(queued);
+    expect(sessions.snapshotState(session.sessionId).activity.queue).toEqual(queued);
     expect(events.filter(event => event.type === 'queue_update').at(-1)).toMatchObject(queued);
-    const move = `/api/v1/agents/${agent.agentId}/queue/move`;
+    const move = `/api/v1/sessions/${session.sessionId}/queue/move`;
     expect(
       (await (await post(move, {from: 'steering', index: 0, expected: 'redirect'})).json()).data
     ).toEqual({steering: [], followUp: ['and then', 'redirect']});
@@ -204,14 +210,14 @@ describe('queued steering and follow-up messages', () => {
     expect(
       (
         await (
-          await fetch(base + `/api/v1/agents/${agent.agentId}/queue`, {method: 'DELETE', headers})
+          await fetch(base + `/api/v1/sessions/${session.sessionId}/queue`, {method: 'DELETE', headers})
         ).json()
       ).data
     ).toEqual(queued);
-    expect(agents.snapshotState(agent.agentId).activity.queue).toEqual({steering: [], followUp: []});
+    expect(sessions.snapshotState(session.sessionId).activity.queue).toEqual({steering: [], followUp: []});
     // A message queued while the clear runs stays queued: the cache follows queue_update, not the reply.
-    await post(`/api/v1/agents/${agent.agentId}/steer`, {message: 'after clear'});
-    expect(agents.snapshotState(agent.agentId).activity.queue).toEqual({
+    await post(`/api/v1/sessions/${session.sessionId}/steer`, {message: 'after clear'});
+    expect(sessions.snapshotState(session.sessionId).activity.queue).toEqual({
       steering: ['after clear'],
       followUp: []
     });
@@ -220,18 +226,18 @@ describe('queued steering and follow-up messages', () => {
   });
 
   it('clears the queue over the WebSocket within the published protocol', async () => {
-    const {agents, agent, base, token, post, backends} = await setup();
+    const {sessions, session, base, token, post, backends} = await setup();
     const socket = new WebSocket(`${base.replace('http', 'ws')}/api/v1/ws`, {
       headers: {authorization: `Bearer ${token}`}
     });
     await once(socket, 'open');
     const messages: any[] = [];
     socket.on('message', data => messages.push(JSON.parse(String(data))));
-    socket.send(JSON.stringify({type: 'subscribe', agentId: agent.agentId}));
-    const running = post(`/api/v1/agents/${agent.agentId}/prompt`, {message: 'work'});
-    await expect.poll(() => agents.get(agent.agentId).record.status).toBe('streaming');
-    await post(`/api/v1/agents/${agent.agentId}/steer`, {message: 'redirect'});
-    const command = {type: 'clear-queue', requestId: 'r1', agentId: agent.agentId};
+    socket.send(JSON.stringify({type: 'subscribe', sessionId: session.sessionId}));
+    const running = post(`/api/v1/sessions/${session.sessionId}/prompt`, {message: 'work'});
+    await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('streaming');
+    await post(`/api/v1/sessions/${session.sessionId}/steer`, {message: 'redirect'});
+    const command = {type: 'clear-queue', requestId: 'r1', sessionId: session.sessionId};
     expect(Check(schema, command)).toBe(true);
     socket.send(JSON.stringify(command));
     const result = await new Promise<any>(resolve => {

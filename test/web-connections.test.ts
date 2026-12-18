@@ -29,10 +29,10 @@ describe('backend state', () => {
     const {api, localStorage} = loadBackendState({
       rpBase: 'http://localhost:11318',
       rpToken: 'legacy-token',
-      rpAgentId: 'agent-a',
+      rpSessionKey: 'session-a',
       rpTerminalId: 'terminal-a',
       rpWorkspaceId: 'workspace-a',
-      rpSessionKeyboardBindings: JSON.stringify([{agentId: 'agent-a', slot: 0}])
+      rpSessionKeyboardBindings: JSON.stringify([{sessionKey: 'session-a', slot: 0}])
     });
     const [backend] = api.loadStoredBackends(localStorage, 'http://localhost');
     expect(backend).toMatchObject({
@@ -44,9 +44,9 @@ describe('backend state', () => {
       status: 'off'
     });
     expect(JSON.parse(localStorage.rpSessionKeyboardBindings)).toEqual([
-      {agentId: 'bk-main:agent-a', slot: 0}
+      {sessionKey: 'bk-main:session-a', slot: 0}
     ]);
-    expect(localStorage.rpAgentId).toBe('bk-main:agent-a');
+    expect(localStorage.rpSessionKey).toBe('bk-main:session-a');
     expect(localStorage.rpTerminalId).toBe('bk-main:terminal-a');
     expect(localStorage.rpWorkspaceId).toBe('bk-main:workspace-a');
   });
@@ -54,22 +54,22 @@ describe('backend state', () => {
   it('migrates a connection whose pairing code was never saved', () => {
     const {api, localStorage} = loadBackendState({
       rpBase: 'http://localhost:11318',
-      rpAgentId: 'agent-a',
-      rpSessionKeyboardBindings: JSON.stringify([{agentId: 'agent-a', slot: 0}])
+      rpSessionKey: 'session-a',
+      rpSessionKeyboardBindings: JSON.stringify([{sessionKey: 'session-a', slot: 0}])
     });
     const [backend] = api.loadStoredBackends(localStorage, 'http://localhost');
     expect(backend).toMatchObject({id: 'bk-main', base: 'http://localhost:11318', token: '', saved: false});
-    expect(localStorage.rpAgentId).toBe('bk-main:agent-a');
+    expect(localStorage.rpSessionKey).toBe('bk-main:session-a');
     expect(JSON.parse(localStorage.rpSessionKeyboardBindings)).toEqual([
-      {agentId: 'bk-main:agent-a', slot: 0}
+      {sessionKey: 'bk-main:session-a', slot: 0}
     ]);
   });
 
   it('uses reversible composite resource keys', () => {
     const {api} = loadBackendState();
-    const key = api.resourceKey('backend-a', 'agent:with:colons');
-    expect(key).toBe('backend-a:agent:with:colons');
-    expect(api.splitResourceKey(key)).toEqual({backendId: 'backend-a', remoteId: 'agent:with:colons'});
+    const key = api.resourceKey('backend-a', 'session:with:colons');
+    expect(key).toBe('backend-a:session:with:colons');
+    expect(api.splitResourceKey(key)).toEqual({backendId: 'backend-a', remoteId: 'session:with:colons'});
   });
 
   it('derives resources only from connected backends and clears caches on deactivation', () => {
@@ -85,18 +85,18 @@ describe('backend state', () => {
     });
     first.status = 'connected';
     second.status = 'off';
-    first.agents = [{agentId: 'one:a'}];
-    second.agents = [{agentId: 'two:b'}];
-    expect(JSON.parse(JSON.stringify(registry.resources('agents')))).toEqual([{agentId: 'one:a'}]);
+    first.sessions = [{sessionKey: 'one:a'}];
+    second.sessions = [{sessionKey: 'two:b'}];
+    expect(JSON.parse(JSON.stringify(registry.resources('sessions')))).toEqual([{sessionKey: 'one:a'}]);
     registry.deactivate(first, 'error', 'expired');
     expect(first).toMatchObject({
       status: 'error',
       error: 'expired',
-      agents: [],
+      sessions: [],
       terminals: [],
       workspaces: []
     });
-    expect(registry.resources('agents')).toEqual([]);
+    expect(registry.resources('sessions')).toEqual([]);
   });
 
   it('stamps remote ids once at the backend boundary', () => {
@@ -109,11 +109,11 @@ describe('backend state', () => {
       token: 'token-home',
       saved: true
     });
-    expect(registry.stamp(backend, {agentId: 'agent-a', status: 'idle'}, 'agentId')).toMatchObject({
+    expect(registry.stamp(backend, {sessionKey: 'session-a', status: 'idle'}, 'sessionKey')).toMatchObject({
       backendId: 'home',
       backendName: 'Home',
-      remoteId: 'agent-a',
-      agentId: 'home:agent-a',
+      remoteId: 'session-a',
+      sessionKey: 'home:session-a',
       status: 'idle'
     });
   });

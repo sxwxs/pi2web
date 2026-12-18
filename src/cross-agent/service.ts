@@ -3,7 +3,7 @@ import path from 'node:path';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
 import type {Sessions, SessionRecord} from '../sessions.js';
 import type {AgentTemplateStore} from '../agent-templates.js';
-import type {MetadataStore} from '../metadata-store.js';
+import type {MetadataStore, SessionFileRow} from '../metadata-store.js';
 import type {Workspace, WorkspaceStore} from '../workspaces.js';
 import type {FollowUpAdvisor} from '../follow-up-advisor.js';
 import type {ScheduleManager, ScheduleTaskInput, ScheduledTask} from '../schedules.js';
@@ -12,7 +12,7 @@ import {clipSummaryField} from '../voice.js';
 import type {WatchHub, WatchView} from './watch-hub.js';
 
 export type CrossAgentServiceDeps = {
-  agents: Sessions;
+  sessions: Sessions;
   workspaces: WorkspaceStore;
   metadata: MetadataStore;
   templates: AgentTemplateStore;
@@ -20,18 +20,17 @@ export type CrossAgentServiceDeps = {
   schedules: ScheduleManager;
   followUp?: FollowUpAdvisor;
   ensureSessionIndex: (workspace: Workspace, cwd: string, force?: boolean) => Promise<void>;
-  indexAgentSession: (agentId: string) => Promise<void>;
-  recordUserPrompt?: (agentId: string, text: string) => void;
-  /** Server-wide cleanup for an archived Agent (watches, unseen result, calls). */
-  onAgentRemoved: (agentId: string) => void;
+  indexOpenSession: (sessionId: string) => Promise<void>;
+  recordUserPrompt?: (sessionId: string, text: string) => void;
+  /** Server-wide cleanup for an archived session (watches, unseen result, calls). */
+  onSessionRemoved: (sessionId: string) => void;
 };
 
-export type CreateWorkerInput = {
+export type CreateSessionInput = {
   workspaceId?: string;
   relativeCwd?: string;
   /** Absolute directory inside a configured Workspace; automatically matches the deepest Workspace. */
   cwd?: string;
-  sessionFile?: string;
   model?: {provider: string; modelId: string};
   thinkingLevel?: string;
   templateId?: string;
@@ -42,8 +41,8 @@ export type CreateWorkerInput = {
   notifyLabel?: string;
 };
 
-export type SendWorkerInput = {
-  agentId: string;
+export type SendMessageInput = {
+  sessionId: string;
   message: string;
   mode?: 'prompt' | 'follow-up' | 'steer';
   notifyOnComplete?: boolean;
@@ -51,7 +50,7 @@ export type SendWorkerInput = {
   notifyLabel?: string;
 };
 
-export type ControlWorkerAction =
+export type ControlSessionAction =
   | 'rename'
   | 'set_model'
   | 'set_thinking'
@@ -61,9 +60,9 @@ export type ControlWorkerAction =
   | 'stop'
   | 'archive';
 
-export type ControlWorkerInput = {
-  agentId: string;
-  action: ControlWorkerAction;
+export type ControlSessionInput = {
+  sessionId: string;
+  action: ControlSessionAction;
   sessionName?: string;
   provider?: string;
   modelId?: string;
@@ -71,8 +70,7 @@ export type ControlWorkerInput = {
 };
 
 export type ReadSessionInput = {
-  agentId?: string;
-  sessionFile?: string;
+  sessionId: string;
   limit?: number;
   before?: string;
   itemId?: string;
@@ -82,23 +80,30 @@ export type ReadSessionInput = {
   includeThinking?: boolean;
 };
 
-export type SearchSessionsInput = {
+export type ListSessionsInput = {
   query?: string;
   workspaceId?: string;
   cwd?: string;
+  /** Only sessions open in pi2web (true), or only session files that are not (false). */
+  open?: boolean;
+  /** Open sessions in this state. */
+  status?: string;
+  /** Open sessions with cross-agent communication on (true) or off (false). */
+  crossAgent?: boolean;
   includeContent?: boolean;
+  includeSelf?: boolean;
   limit?: number;
 };
 
 const invalid = (message: string) => Object.assign(new Error(message), {code: 'INVALID_REQUEST'});
 /**
- * Agents with cross-agent communication on do not message, control or watch each other, so two of them
- * cannot keep waking each other up. Every Agent they create has it off.
+ * Sessions with cross-agent communication on do not message, control or watch each other, so two of them
+ * cannot keep waking each other up. Every session they create has it off.
  */
 export function assertReachable(target: SessionRecord, action: 'message' | 'control' | 'watch') {
   if (target.crossAgent)
     throw invalid(
-      `Cannot ${action} agent ${target.agentId}: it has cross-agent communication on. Ask the user to do it instead.`
+      `Cannot ${action} session ${target.sessionId}: it has cross-agent communication on. Ask the user to do it instead.`
     );
 }
 const MAX_ITEM_BODY_CHARS = 16_000;
@@ -113,17 +118,17 @@ export class CrossAgentService {
 
   async listModels(callerId: string, input: {workspaceId?: string; relativeCwd?: string; cwd?: string} = {}) {
     if (input.workspaceId) {
-      return this.deps.agents.capabilityPreview(input.workspaceId, input.relativeCwd ?? '.');
+      return this.deps.sessions.capabilityPreview(input.workspaceId, input.relativeCwd ?? '.');
     }
     if (input.cwd) {
       const matched = await this.deps.workspaces.matchDirectory(input.cwd);
       if (matched)
-        return this.deps.agents.capabilityPreview(
+        return this.deps.sessions.capabilityPreview(
           matched.workspace.id,
           path.relative(matched.workspace.rootPath, matched.cwd) || '.'
         );
     }
-    return this.deps.agents.capabilityPreviewAt(this.deps.agents.get(callerId).record.cwd);
+    return this.deps.sessions.capabilityPreviewAt(this.deps.sessions.get(callerId).record.cwd);
   }
 
   listTemplates() {
@@ -135,202 +140,172 @@ export class CrossAgentService {
     }));
   }
 
-  listAgents(
-    callerId: string,
-    filter: {
-      status?: string;
-      workspaceId?: string;
-      cwd?: string;
-      crossAgent?: boolean;
-      includeSelf?: boolean;
-    } = {}
-  ) {
+  /**
+   * One list of the sessions an agent can work with: those open in pi2web, with their live state, and
+   * the Pi session files of the Workspaces that are not open (sending a message to one opens it).
+   * `query` matches name, directory and id; with `includeContent` it also searches recent messages.
+   */
+  async listSessions(callerId: string, input: ListSessionsInput = {}) {
+    const query = input.query?.trim().toLowerCase() || '';
+    const limit = Math.min(50, Math.max(1, Math.trunc(input.limit ?? 20) || 20));
+    const cwd = await this.scope(input);
     const watches = new Map<string, WatchView>();
     for (const watch of this.deps.watchHub.listFor(callerId)) watches.set(watch.targetId, watch);
-    return this.deps.agents
-      .list()
-      .filter(record => {
-        if (!filter.includeSelf && record.agentId === callerId) return false;
-        if (filter.status && record.status !== filter.status) return false;
-        if (filter.workspaceId && record.workspaceId !== filter.workspaceId) return false;
-        if (filter.crossAgent !== undefined && record.crossAgent !== filter.crossAgent) return false;
-        if (filter.cwd && !record.cwd.toLowerCase().startsWith(filter.cwd.toLowerCase())) return false;
-        return true;
-      })
-      .sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt))
-      .map(record => {
-        const snapshot = this.deps.agents.snapshotState(record.agentId);
-        const advice = this.deps.followUp?.current(record.agentId);
-        const watch = watches.get(record.agentId);
-        return {
-          agentId: record.agentId,
-          sessionId: record.sessionId,
-          sessionFile: record.sessionFile,
-          sessionName: record.sessionName,
-          workspaceId: record.workspaceId,
-          workspaceLabel: record.workspaceId
-            ? this.deps.workspaces.get(record.workspaceId)?.label
-            : undefined,
-          cwd: record.cwd,
-          crossAgent: record.crossAgent,
-          status: snapshot.status,
-          template: record.template ? {id: record.template.id, name: record.template.name} : undefined,
-          createdAt: record.createdAt,
-          lastActiveAt: record.lastActiveAt,
-          phase: snapshot.activity.phase.kind,
-          queue: snapshot.activity.queue,
-          pendingDialogs: snapshot.activity.dialogs.length,
-          ...(advice && advice.state === 'ready'
-            ? {followUpOutcome: advice.outcome, followUpComplete: advice.complete}
-            : {}),
-          ...(watch
-            ? {
-                watched: {
-                  watchId: watch.id,
-                  group: watch.group,
-                  label: watch.label,
-                  settled: watch.settled
-                }
-              }
-            : {})
-        };
-      });
-  }
+    const matches = (...values: Array<string | undefined>) =>
+      !query || values.some(value => (value ?? '').toLowerCase().includes(query));
 
-  async searchSessions(callerId: string, input: SearchSessionsInput = {}) {
-    const query = input.query?.trim() || '';
-    const limit = Math.min(50, Math.max(1, Math.trunc(input.limit ?? 20) || 20));
-    const lower = query.toLowerCase();
-    let cwdFilter: string | undefined;
-
-    // Normalize cwd filter (supporting workspace-relative paths, symlinks, and partial prefixes) and
-    // refresh the session index only when the target resolves to an existing directory.
-    if (input.workspaceId) {
-      const ws = this.deps.workspaces.get(input.workspaceId);
-      if (!ws) throw Object.assign(new Error('Workspace not found'), {code: 'WORKSPACE_NOT_FOUND'});
-      if (input.cwd) {
-        const resolved = await this.deps.workspaces.resolve(ws, input.cwd).catch(() => undefined);
-        if (resolved) {
-          cwdFilter = resolved;
-          await this.deps.ensureSessionIndex(ws, resolved).catch(() => {});
-        } else {
-          cwdFilter = path.isAbsolute(input.cwd)
-            ? path.resolve(input.cwd)
-            : path.resolve(ws.rootPath, input.cwd);
-        }
-      } else {
-        await this.deps.ensureSessionIndex(ws, ws.rootPath).catch(() => {});
-      }
-    } else if (input.cwd) {
-      const matched = await this.deps.workspaces.matchDirectory(input.cwd).catch(() => undefined);
-      if (matched) {
-        cwdFilter = matched.cwd;
-        await this.deps.ensureSessionIndex(matched.workspace, matched.cwd).catch(() => {});
-      } else {
-        cwdFilter = canonicalIfExists(input.cwd);
-      }
-    } else {
-      await Promise.allSettled(
-        this.deps.workspaces.list().map(ws => this.deps.ensureSessionIndex(ws, ws.rootPath))
-      );
-    }
-
-    // 1. Live Agents (always freshest, including unloaded or newly named ones).
-    const activeAgents = this.listAgents(callerId, {
-      workspaceId: input.workspaceId,
-      cwd: cwdFilter,
-      includeSelf: false
-    }).filter(agent => {
-      if (!lower) return true;
-      return (
-        (agent.sessionName ?? '').toLowerCase().includes(lower) ||
-        agent.cwd.toLowerCase().includes(lower) ||
-        agent.agentId.toLowerCase().includes(lower) ||
-        agent.sessionId.toLowerCase().includes(lower)
-      );
+    const openRecords = this.deps.sessions.list().filter(record => {
+      if (!input.includeSelf && record.sessionId === callerId) return false;
+      if (input.workspaceId && record.workspaceId !== input.workspaceId) return false;
+      return !cwd || record.cwd.toLowerCase().startsWith(cwd.toLowerCase());
     });
+    const openIds = new Set(this.deps.sessions.list().map(record => record.sessionId));
+    const isListed = (record: SessionRecord) =>
+      input.open !== false &&
+      (!input.status || record.status === input.status) &&
+      (input.crossAgent === undefined || record.crossAgent === input.crossAgent);
+    // Not open: only what the index knows, so no live state; cross-agent communication is off for them.
+    const listsFiles = input.open !== true && !input.status && input.crossAgent !== true;
 
-    // 2. Indexed historical Pi sessions matching metadata filters directly in SQL.
-    const sessions = this.deps.metadata.searchSessions({
-      query: query || undefined,
-      workspaceId: input.workspaceId,
-      cwd: cwdFilter,
-      limit
-    });
-
-    const contentMatches: Array<{
-      sessionId: string;
-      sessionFile: string;
-      name?: string;
-      cwd: string;
-      modified: string;
-      messageCount: number;
-      snippet: string;
-    }> = [];
-
-    if (input.includeContent && lower) {
-      // Separately fetch recent unfiltered rows for the bounded content scan so metadata results above
-      // are never truncated by the 60-row recency window.
-      const recentForScan = this.deps.metadata.searchSessions({
+    const results = new Map<string, Record<string, unknown>>();
+    for (const record of openRecords)
+      if (isListed(record) && matches(record.sessionName, record.cwd, record.sessionId))
+        results.set(record.sessionId, this.openView(record, watches.get(record.sessionId)));
+    if (listsFiles)
+      for (const file of this.deps.metadata.searchSessionFiles({
+        query: query || undefined,
         workspaceId: input.workspaceId,
-        cwd: cwdFilter,
-        limit: 60
-      });
-      const seenFiles = new Set<string>();
-      const candidates: Array<{
-        id: string;
-        path: string;
-        name?: string;
-        cwd: string;
-        modified: string;
-        messageCount: number;
-      }> = [];
-      for (const agent of this.deps.agents.list()) {
-        if (agent.agentId === callerId || !agent.sessionFile || seenFiles.has(agent.sessionFile)) continue;
-        if (input.workspaceId && agent.workspaceId !== input.workspaceId) continue;
-        if (cwdFilter && !agent.cwd.toLowerCase().startsWith(cwdFilter.toLowerCase())) continue;
-        seenFiles.add(agent.sessionFile);
-        candidates.push({
-          id: agent.sessionId,
-          path: agent.sessionFile,
-          name: agent.sessionName,
-          cwd: agent.cwd,
-          modified: agent.lastActiveAt,
-          messageCount: 0
-        });
-      }
-      for (const item of recentForScan) {
-        if (seenFiles.has(item.path)) continue;
-        seenFiles.add(item.path);
-        candidates.push(item);
-      }
-      for (const item of candidates.slice(0, 40)) {
-        if (contentMatches.length >= limit) break;
-        const snippet = scanSessionFileForText(item.path, lower);
-        if (snippet)
-          contentMatches.push({
-            sessionId: item.id,
-            sessionFile: item.path,
-            name: item.name,
-            cwd: item.cwd,
-            modified: item.modified,
-            messageCount: item.messageCount,
-            snippet
-          });
-        // Yield between files so large JSONL scans do not starve other HTTP/WS clients.
+        cwd,
+        limit
+      }))
+        if (!openIds.has(file.id) && file.id !== callerId) results.set(file.id, this.fileView(file));
+
+    if (input.includeContent && query) {
+      // A bounded scan of the most recent sessions in scope, yielding between files so large JSONL
+      // files do not starve other clients.
+      const candidates = [
+        ...openRecords
+          .filter(record => isListed(record) && record.sessionFile)
+          .map(record => ({
+            id: record.sessionId,
+            path: record.sessionFile!,
+            view: () => this.openView(record)
+          })),
+        ...(listsFiles
+          ? this.deps.metadata
+              .searchSessionFiles({workspaceId: input.workspaceId, cwd, limit: 60})
+              .filter(file => !openIds.has(file.id) && file.id !== callerId)
+              .map(file => ({id: file.id, path: file.path, view: () => this.fileView(file)}))
+          : [])
+      ];
+      let found = 0;
+      for (const candidate of candidates.slice(0, 40)) {
+        if (found >= limit) break;
+        const snippet = scanSessionFileForText(candidate.path, query);
+        if (snippet) {
+          found++;
+          const view = results.get(candidate.id) ?? candidate.view();
+          results.set(candidate.id, {...view, snippet});
+        }
         await new Promise<void>(resolve => setImmediate(resolve));
       }
     }
+    const sessions = [...results.values()]
+      .sort((a, b) => Date.parse(String(b.lastActiveAt)) - Date.parse(String(a.lastActiveAt)))
+      .slice(0, limit);
+    return {sessions};
+  }
 
+  /** The cwd filter of a listing: workspace-relative or absolute, refreshing the index of what it names. */
+  private async scope(input: {workspaceId?: string; cwd?: string}) {
+    if (input.workspaceId) {
+      const ws = this.deps.workspaces.get(input.workspaceId);
+      if (!ws) throw Object.assign(new Error('Workspace not found'), {code: 'WORKSPACE_NOT_FOUND'});
+      if (!input.cwd) {
+        await this.deps.ensureSessionIndex(ws, ws.rootPath).catch(() => {});
+        return undefined;
+      }
+      const resolved = await this.deps.workspaces.resolve(ws, input.cwd).catch(() => undefined);
+      if (resolved) {
+        await this.deps.ensureSessionIndex(ws, resolved).catch(() => {});
+        return resolved;
+      }
+      // A prefix that is not a directory itself still narrows the listing.
+      return path.isAbsolute(input.cwd) ? path.resolve(input.cwd) : path.resolve(ws.rootPath, input.cwd);
+    }
+    if (input.cwd) {
+      const matched = await this.deps.workspaces.matchDirectory(input.cwd).catch(() => undefined);
+      if (!matched) return canonicalIfExists(input.cwd);
+      await this.deps.ensureSessionIndex(matched.workspace, matched.cwd).catch(() => {});
+      return matched.cwd;
+    }
+    await Promise.allSettled(
+      this.deps.workspaces.list().map(ws => this.deps.ensureSessionIndex(ws, ws.rootPath))
+    );
+    return undefined;
+  }
+
+  private openView(record: SessionRecord, watch?: WatchView) {
+    const snapshot = this.deps.sessions.snapshotState(record.sessionId);
+    const advice = this.deps.followUp?.current(record.sessionId);
     return {
-      agents: activeAgents.slice(0, limit),
-      sessions: sessions.slice(0, limit),
-      ...(input.includeContent ? {contentMatches} : {})
+      sessionId: record.sessionId,
+      open: true,
+      sessionName: record.sessionName,
+      workspaceId: record.workspaceId,
+      workspaceLabel: record.workspaceId ? this.deps.workspaces.get(record.workspaceId)?.label : undefined,
+      cwd: record.cwd,
+      status: snapshot.status,
+      crossAgent: record.crossAgent,
+      template: record.template ? {id: record.template.id, name: record.template.name} : undefined,
+      createdAt: record.createdAt,
+      lastActiveAt: record.lastActiveAt,
+      phase: snapshot.activity.phase.kind,
+      queue: snapshot.activity.queue,
+      pendingDialogs: snapshot.activity.dialogs.length,
+      ...(advice && advice.state === 'ready'
+        ? {followUpOutcome: advice.outcome, followUpComplete: advice.complete}
+        : {}),
+      ...(watch
+        ? {watched: {watchId: watch.id, group: watch.group, label: watch.label, settled: watch.settled}}
+        : {})
     };
   }
 
+  private fileView(file: SessionFileRow) {
+    return {
+      sessionId: file.id,
+      open: false,
+      sessionName: file.name,
+      workspaceId: file.workspaceId,
+      cwd: file.cwd,
+      lastActiveAt: file.modified,
+      messageCount: file.messageCount,
+      firstMessage: clipSummaryField(file.firstMessage, 300)
+    };
+  }
+
+  /** The id of an open session, opening a session file pi2web knows (from its index) if needed. */
+  private async ensureOpen(sessionId: string) {
+    if (this.deps.sessions.find(sessionId)) return sessionId;
+    const file = this.deps.metadata.findSessionFile(sessionId);
+    if (!file || !existsSync(file.path))
+      throw Object.assign(new Error(`Session not found: ${sessionId}`), {code: 'SESSION_NOT_FOUND'});
+    const matched = await this.deps.workspaces.matchDirectory(file.cwd).catch(() => undefined);
+    const record = matched
+      ? await this.deps.sessions.create(
+          matched.workspace.id,
+          path.relative(matched.workspace.rootPath, matched.cwd) || '.',
+          file.path
+        )
+      : await this.deps.sessions.createStandalone(file.cwd, {sessionFile: file.path});
+    this.deps.metadata.saveSession(this.deps.sessions.get(record.sessionId).record);
+    return record.sessionId;
+  }
+
+  /** The transcript of a session, open or not, a page at a time; `itemId` reads one item's full body. */
   async readSession(input: ReadSessionInput) {
-    if (!input.agentId && !input.sessionFile) throw invalid('Either agentId or sessionFile is required');
+    if (!input.sessionId) throw invalid('sessionId is required');
 
     let entries: TimelineEntry[];
     let sessionId: string;
@@ -338,26 +313,28 @@ export class CrossAgentService {
     let cwd: string | undefined;
     let status: string | undefined;
 
-    if (input.agentId) {
-      const record = this.deps.agents.get(input.agentId).record;
-      const loaded = await this.deps.agents.timeline(input.agentId, 1);
-      sessionId = loaded.sessionId;
-      sessionName = record.sessionName;
-      cwd = record.cwd;
-      status = record.status;
-      // Access entries through the loaded backend's timeline source via full build when reading items.
-      const session = (await this.deps.agents.session(input.agentId)) as Record<string, unknown>;
-      const leafId = session.leafId as string | null | undefined;
-      const allEntries = (Array.isArray(session.entries) ? session.entries : []) as TimelineEntry[];
-      entries = extractBranch(allEntries, leafId);
+    const open = (() => {
+      try {
+        return this.deps.sessions.get(input.sessionId).record;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (open) {
+      sessionId = open.sessionId;
+      sessionName = open.sessionName;
+      cwd = open.cwd;
+      status = open.status;
+      entries = (await this.deps.sessions.branchEntries(sessionId)) as TimelineEntry[];
     } else {
-      const file = path.resolve(input.sessionFile!);
-      if (!existsSync(file))
-        throw Object.assign(new Error('Session file not found'), {code: 'SESSION_NOT_FOUND'});
-      const manager = SessionManager.open(file);
+      const file = this.deps.metadata.findSessionFile(input.sessionId);
+      if (!file || !existsSync(file.path))
+        throw Object.assign(new Error(`Session not found: ${input.sessionId}`), {code: 'SESSION_NOT_FOUND'});
+      const manager = SessionManager.open(file.path);
       sessionId = manager.getSessionId();
       sessionName = manager.getSessionName();
       cwd = manager.getCwd();
+      status = 'not open';
       entries = manager.getBranch() as unknown as TimelineEntry[];
     }
 
@@ -437,10 +414,10 @@ export class CrossAgentService {
     };
   }
 
-  async createWorker(
+  async createSession(
     callerId: string,
-    input: CreateWorkerInput
-  ): Promise<{agent: SessionRecord; watch?: WatchView}> {
+    input: CreateSessionInput
+  ): Promise<{session: SessionRecord; watch?: WatchView}> {
     let workspace: Workspace | undefined;
     let relativeCwd = input.relativeCwd ?? '.';
 
@@ -459,99 +436,97 @@ export class CrossAgentService {
       workspace = matched.workspace;
       relativeCwd = path.relative(workspace.rootPath, matched.cwd) || '.';
     } else {
-      throw invalid('Either workspaceId or cwd is required to create a code agent');
-    }
-
-    let sessionFile: string | undefined;
-    if (input.sessionFile) {
-      const cwd = await this.deps.workspaces.resolve(workspace, relativeCwd);
-      await this.deps.ensureSessionIndex(workspace, cwd);
-      if (!this.deps.metadata.hasSession(cwd, input.sessionFile))
-        throw Object.assign(new Error('Session is not valid for cwd'), {code: 'SESSION_NOT_FOUND'});
-      sessionFile = input.sessionFile;
+      throw invalid('Either workspaceId or cwd is required to create a session');
     }
 
     const template = input.templateId ? this.deps.templates.snapshot(input.templateId) : undefined;
-    const created = await this.deps.agents.create(
+    const created = await this.deps.sessions.create(
       workspace.id,
       relativeCwd,
-      sessionFile,
-      // Off: a worker cannot create or message agents in turn (see assertReachable).
+      undefined,
+      // Off: a worker cannot create or message sessions in turn (see assertReachable).
       {template, crossAgent: false}
     );
     try {
       if (input.model) {
         if (typeof input.model.provider !== 'string' || typeof input.model.modelId !== 'string')
           throw invalid('model.provider and model.modelId are required');
-        // Workers created by an agent must not overwrite the user's global default model.
-        await this.deps.agents.setModel(created.agentId, input.model.provider, input.model.modelId, false);
+        // Sessions created by another one must not overwrite the user's global default model.
+        await this.deps.sessions.setModel(
+          created.sessionId,
+          input.model.provider,
+          input.model.modelId,
+          false
+        );
       }
       if (input.thinkingLevel) {
-        await this.deps.agents.setThinkingLevel(created.agentId, input.thinkingLevel);
+        await this.deps.sessions.setThinkingLevel(created.sessionId, input.thinkingLevel);
       }
       if (input.sessionName) {
-        await this.deps.agents.setSessionName(created.agentId, input.sessionName);
+        await this.deps.sessions.setSessionName(created.sessionId, input.sessionName);
       }
-      const record = this.deps.agents.get(created.agentId).record;
-      this.deps.metadata.saveAgent(record);
+      const record = this.deps.sessions.get(created.sessionId).record;
+      this.deps.metadata.saveSession(record);
 
       let watch: WatchView | undefined;
       if (input.initialPrompt?.trim()) {
         if (input.notifyOnComplete) {
-          watch = this.deps.watchHub.watch(callerId, record.agentId, {
+          watch = this.deps.watchHub.watch(callerId, record.sessionId, {
             group: input.notifyGroup,
             label: input.notifyLabel ?? input.sessionName
           });
         }
         try {
-          this.deps.recordUserPrompt?.(record.agentId, input.initialPrompt);
-          await this.deps.agents.submitCommand(record.agentId, 'prompt', input.initialPrompt);
-          this.deps.metadata.scheduleAgent(this.deps.agents.get(record.agentId).record);
-          void this.deps.indexAgentSession(record.agentId);
+          this.deps.recordUserPrompt?.(record.sessionId, input.initialPrompt);
+          await this.deps.sessions.submitCommand(record.sessionId, 'prompt', input.initialPrompt);
+          this.deps.metadata.scheduleSession(this.deps.sessions.get(record.sessionId).record);
+          void this.deps.indexOpenSession(record.sessionId);
         } catch (error) {
           if (watch) this.deps.watchHub.unwatch(callerId, watch.id);
           throw error;
         }
       }
-      return {agent: {...this.deps.agents.get(record.agentId).record}, ...(watch ? {watch} : {})};
+      return {session: {...this.deps.sessions.get(record.sessionId).record}, ...(watch ? {watch} : {})};
     } catch (error) {
       let failedRecord = created;
       try {
-        failedRecord = {...this.deps.agents.get(created.agentId).record, status: 'unloaded'};
+        failedRecord = {...this.deps.sessions.get(created.sessionId).record, status: 'unloaded'};
       } catch {}
-      await this.deps.agents.remove(created.agentId).catch(() => {});
-      this.deps.metadata.archiveAgent(failedRecord);
+      await this.deps.sessions.remove(created.sessionId).catch(() => {});
+      this.deps.metadata.archiveSession(failedRecord);
       throw error;
     }
   }
 
-  async sendMessage(callerId: string, input: SendWorkerInput) {
-    if (!input.agentId) throw invalid('agentId is required');
-    if (input.agentId === callerId) throw invalid('An agent cannot send messages to itself');
-    assertReachable(this.deps.agents.get(input.agentId).record, 'message');
-    const message = typeof input.message === 'string' ? input.message : '';
+  async sendMessage(callerId: string, request: SendMessageInput) {
+    if (!request.sessionId) throw invalid('sessionId is required');
+    if (request.sessionId === callerId) throw invalid('A session cannot send messages to itself');
+    const message = typeof request.message === 'string' ? request.message : '';
     if (!message.trim()) throw invalid('message is required');
-    const mode = input.mode ?? 'prompt';
+    const mode = request.mode ?? 'prompt';
     if (!['prompt', 'follow-up', 'steer'].includes(mode))
       throw invalid('mode must be prompt, follow-up, or steer');
+    // A session that is not open is opened, like a person opening it to type.
+    const input = {...request, sessionId: await this.ensureOpen(request.sessionId)};
+    assertReachable(this.deps.sessions.get(input.sessionId).record, 'message');
 
     let watch: WatchView | undefined;
     if (input.notifyOnComplete) {
-      watch = this.deps.watchHub.watch(callerId, input.agentId, {
+      watch = this.deps.watchHub.watch(callerId, input.sessionId, {
         group: input.notifyGroup,
         label: input.notifyLabel
       });
     }
     try {
-      this.deps.recordUserPrompt?.(input.agentId, message);
-      const disposition = await this.deps.agents.submitCommand(input.agentId, mode, message);
-      this.deps.metadata.scheduleAgent(this.deps.agents.get(input.agentId).record);
-      if (mode === 'prompt') void this.deps.indexAgentSession(input.agentId);
+      this.deps.recordUserPrompt?.(input.sessionId, message);
+      const disposition = await this.deps.sessions.submitCommand(input.sessionId, mode, message);
+      this.deps.metadata.scheduleSession(this.deps.sessions.get(input.sessionId).record);
+      if (mode === 'prompt') void this.deps.indexOpenSession(input.sessionId);
       return {
-        agentId: input.agentId,
+        sessionId: input.sessionId,
         mode,
         disposition: disposition ?? 'accepted',
-        status: this.deps.agents.get(input.agentId).record.status,
+        status: this.deps.sessions.get(input.sessionId).record.status,
         ...(watch ? {watch} : {})
       };
     } catch (error) {
@@ -560,11 +535,11 @@ export class CrossAgentService {
     }
   }
 
-  watchAgents(
+  watchSessions(
     callerId: string,
     input: {
       action: 'list' | 'watch' | 'unwatch';
-      agentId?: string;
+      sessionId?: string;
       group?: string;
       label?: string;
       watchId?: string;
@@ -572,72 +547,72 @@ export class CrossAgentService {
   ) {
     if (input.action === 'list') return {watches: this.deps.watchHub.listFor(callerId)};
     if (input.action === 'watch') {
-      if (!input.agentId) throw invalid('agentId is required for watch');
-      const target = this.deps.agents.get(input.agentId).record;
+      if (!input.sessionId) throw invalid('sessionId is required for watch');
+      const target = this.deps.sessions.get(input.sessionId).record;
       assertReachable(target, 'watch');
       if (!['starting', 'streaming', 'waiting_for_user', 'stopping'].includes(target.status)) {
         throw invalid(
-          `Agent ${input.agentId} is currently ${target.status} (no active run to watch). Use pi2web_read_session to inspect its latest output or pi2web_send_message with notifyOnComplete=true.`
+          `Session ${input.sessionId} is currently ${target.status} (no active run to watch). Use pi2web_read_session to inspect its latest output or pi2web_send_message with notifyOnComplete=true.`
         );
       }
-      const watch = this.deps.watchHub.watch(callerId, input.agentId, {
+      const watch = this.deps.watchHub.watch(callerId, input.sessionId, {
         group: input.group,
         label: input.label
       });
       return {watch, watches: this.deps.watchHub.listFor(callerId)};
     }
     if (input.action === 'unwatch') {
-      const target = (input.watchId ?? input.agentId ?? '').trim();
-      if (!target) throw invalid('watchId or agentId is required for unwatch');
+      const target = (input.watchId ?? input.sessionId ?? '').trim();
+      if (!target) throw invalid('watchId or sessionId is required for unwatch');
       const removed = this.deps.watchHub.unwatch(callerId, target);
       return {removed, watches: this.deps.watchHub.listFor(callerId)};
     }
     throw invalid('action must be list, watch, or unwatch');
   }
 
-  async controlAgent(callerId: string, input: ControlWorkerInput) {
-    if (!input.agentId) throw invalid('agentId is required');
-    if (input.agentId === callerId) throw invalid('An agent cannot control itself with this tool');
-    assertReachable(this.deps.agents.get(input.agentId).record, 'control');
+  async controlSession(callerId: string, input: ControlSessionInput) {
+    if (!input.sessionId) throw invalid('sessionId is required');
+    if (input.sessionId === callerId) throw invalid('A session cannot control itself with this tool');
+    assertReachable(this.deps.sessions.get(input.sessionId).record, 'control');
     switch (input.action) {
       case 'rename': {
         if (!input.sessionName?.trim()) throw invalid('sessionName is required for rename');
-        await this.deps.agents.setSessionName(input.agentId, input.sessionName);
-        const summary = await this.deps.agents.sessionInfo(input.agentId);
-        const record = this.deps.agents.get(input.agentId).record;
-        this.deps.metadata.saveAgent(record);
-        this.deps.metadata.upsertSessionFromAgent(record, summary);
-        return {agentId: input.agentId, sessionName: record.sessionName};
+        await this.deps.sessions.setSessionName(input.sessionId, input.sessionName);
+        const summary = await this.deps.sessions.sessionInfo(input.sessionId);
+        const record = this.deps.sessions.get(input.sessionId).record;
+        this.deps.metadata.saveSession(record);
+        this.deps.metadata.upsertSessionFile(record, summary);
+        return {sessionId: input.sessionId, sessionName: record.sessionName};
       }
       case 'set_model': {
         if (!input.provider || !input.modelId) throw invalid('provider and modelId are required');
-        await this.deps.agents.setModel(input.agentId, input.provider, input.modelId, false);
-        return {agentId: input.agentId, model: {provider: input.provider, modelId: input.modelId}};
+        await this.deps.sessions.setModel(input.sessionId, input.provider, input.modelId, false);
+        return {sessionId: input.sessionId, model: {provider: input.provider, modelId: input.modelId}};
       }
       case 'set_thinking': {
         if (!input.thinkingLevel) throw invalid('thinkingLevel is required');
-        await this.deps.agents.setThinkingLevel(input.agentId, input.thinkingLevel);
-        return {agentId: input.agentId, thinkingLevel: input.thinkingLevel};
+        await this.deps.sessions.setThinkingLevel(input.sessionId, input.thinkingLevel);
+        return {sessionId: input.sessionId, thinkingLevel: input.thinkingLevel};
       }
       case 'pause':
-        await this.deps.agents.requestPause(input.agentId);
-        return {agentId: input.agentId, pauseRequested: true};
+        await this.deps.sessions.requestPause(input.sessionId);
+        return {sessionId: input.sessionId, pauseRequested: true};
       case 'cancel_pause':
-        await this.deps.agents.cancelPause(input.agentId);
-        return {agentId: input.agentId, pauseRequested: false};
+        await this.deps.sessions.cancelPause(input.sessionId);
+        return {sessionId: input.sessionId, pauseRequested: false};
       case 'abort':
-        await this.deps.agents.command(input.agentId, 'abort');
-        await this.deps.agents.abortBash(input.agentId);
-        return {agentId: input.agentId, aborted: true};
+        await this.deps.sessions.command(input.sessionId, 'abort');
+        await this.deps.sessions.abortBash(input.sessionId);
+        return {sessionId: input.sessionId, aborted: true};
       case 'stop':
-        await this.deps.agents.dispose(input.agentId);
-        this.deps.metadata.saveAgent(this.deps.agents.get(input.agentId).record);
-        return {agentId: input.agentId, stopped: true};
+        await this.deps.sessions.dispose(input.sessionId);
+        this.deps.metadata.saveSession(this.deps.sessions.get(input.sessionId).record);
+        return {sessionId: input.sessionId, stopped: true};
       case 'archive': {
-        const record = await this.deps.agents.archive(input.agentId);
-        this.deps.metadata.archiveAgent(record);
-        this.deps.onAgentRemoved(input.agentId);
-        return {agentId: input.agentId, archived: true};
+        const record = await this.deps.sessions.archive(input.sessionId);
+        this.deps.metadata.archiveSession(record);
+        this.deps.onSessionRemoved(input.sessionId);
+        return {sessionId: input.sessionId, archived: true};
       }
       default:
         throw invalid(`Unsupported control action: ${String(input.action)}`);
@@ -667,13 +642,13 @@ export class CrossAgentService {
       relativeCwd = path.relative(matched.workspace.rootPath, matched.cwd) || '.';
     }
     const notifyMode = input.notifyMode ?? 'none';
-    const notifyAgentId = notifyMode === 'agent' ? input.notifyAgentId || callerId : undefined;
+    const notifySessionId = notifyMode === 'session' ? input.notifySessionId || callerId : undefined;
     return this.deps.schedules.createTask({
       ...input,
       workspaceId,
       relativeCwd,
       notifyMode,
-      notifyAgentId
+      notifySessionId
     });
   }
 
@@ -692,7 +667,7 @@ export class CrossAgentService {
       resolved.workspaceId = matched.workspace.id;
       resolved.relativeCwd = path.relative(matched.workspace.rootPath, matched.cwd) || '.';
     }
-    if (resolved.notifyMode === 'agent' && !resolved.notifyAgentId) resolved.notifyAgentId = callerId;
+    if (resolved.notifyMode === 'session' && !resolved.notifySessionId) resolved.notifySessionId = callerId;
     return this.deps.schedules.updateTask(id, resolved);
   }
 
@@ -713,22 +688,6 @@ function canonicalIfExists(targetPath: string): string {
   } catch {
     return resolved;
   }
-}
-
-function extractBranch(entries: TimelineEntry[], leafId?: string | null): TimelineEntry[] {
-  if (!entries.length) return [];
-  const byId = new Map(entries.map(entry => [entry.id, entry]));
-  const leaf = leafId ? byId.get(leafId) : entries.at(-1);
-  if (!leaf) return entries;
-  const branch: TimelineEntry[] = [];
-  const seen = new Set<string>();
-  let current: TimelineEntry | undefined = leaf;
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id);
-    branch.push(current);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-  return branch.reverse();
 }
 
 function scanSessionFileForText(sessionFile: string, needleLower: string): string | undefined {

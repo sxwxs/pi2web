@@ -24,11 +24,11 @@
     fileOffset: 0,
     fileSize: 0,
     fileLimit: 64 * 1024,
-    agent: null,
-    agents: [],
+    session: null,
+    sessions: [],
     terminals: [],
     terminal: null,
-    selectedKind: 'agent',
+    selectedKind: 'session',
     terminalWs: null,
     terminalEmulator: null,
     terminalAssetsPromise: null,
@@ -53,9 +53,9 @@
     contexts: new Map(),
     mobileView: 'home',
     queues: new Map(),
-    // Server-maintained activity of each busy Agent; idle ones are absent.
+    // Server-maintained activity of each busy session; idle ones are absent.
     activities: new Map(),
-    // Timeline of the viewed Agent; see loadTimeline.
+    // Timeline of the viewed session; see loadTimeline.
     timeline: null,
     timelineCache: new Map(),
     itemBodies: new Map(),
@@ -69,16 +69,16 @@
     messagesScrollTop: 0,
     messagesHeight: 0,
     commands: [],
-    commandsAgentId: null,
+    commandsSessionKey: null,
     commandFiltered: [],
     commandIndex: 0,
     commandRequest: 0,
-    // Composer history of the selected Agent's backend (texts, newest first) and the ↑/↓ position in it.
+    // Composer history of the selected session's backend (texts, newest first) and the ↑/↓ position in it.
     promptHistory: {backendId: null, items: [], request: 0},
     historyNav: {index: -1, draft: ''},
-    // Server-made follow-up advice of each Agent after its last run; see renderAdviceBar.
+    // Server-made follow-up advice of each session after its last run; see renderAdviceBar.
     advice: new Map(),
-    // Active completion watches of each Agent with cross-agent communication on; see renderWatchBar.
+    // Active completion watches of each session with cross-agent communication on; see renderWatchBar.
     watches: new Map(),
     // Results of finished runs nobody has looked at yet (server-kept, shared by all devices).
     unseen: new Map(),
@@ -99,8 +99,8 @@
       filtered: [],
       index: 0
     },
-    agentPageSize: Number(localStorage.rpAgentPageSize || 10),
-    agentVisibleCount: Number(localStorage.rpAgentPageSize || 10),
+    sessionPageSize: Number(localStorage.rpSessionPageSize || 10),
+    sessionVisibleCount: Number(localStorage.rpSessionPageSize || 10),
     voiceEnabled: false,
     voiceSttEnabled: false,
     voicePlaybackEnabled: localStorage.rpVoicePlayback === 'true',
@@ -123,10 +123,10 @@
     mediaChunks: [],
     mediaStream: null,
     mediaTimer: null,
-    mediaAgentId: null,
+    mediaSessionKey: null,
     mediaBackendId: null,
     pendingTranscription: null,
-    /** Messages that failed after the user switched away; restored when that Agent is selected again. */
+    /** Messages that failed after the user switched away; restored when that session is selected again. */
     failedSends: new Map(),
     /** Lost acknowledgements are notices, not drafts to send again. Kept across focus snapshots. */
     uncertainSends: new Map(),
@@ -172,8 +172,8 @@
     toast.timer = setTimeout(() => ($('toast').hidden = true), 3000);
   };
   const backendOf = id => backendRegistry.find(id);
-  // Must equal the server's PROTOCOL_VERSION (src/ws/agent-socket.ts); test/web-protocol-version.test.ts checks it.
-  const PROTOCOL_VERSION = 3;
+  // Must equal the server's PROTOCOL_VERSION (src/ws/session-socket.ts); test/web-protocol-version.test.ts checks it.
+  const PROTOCOL_VERSION = 4;
   const connectedBackends = () => backendRegistry.connected();
   const primaryBackend = () => backendRegistry.primary();
   const hasConnection = () => connectedBackends().length > 0;
@@ -187,13 +187,13 @@
   const mobileMedia = matchMedia('(max-width: 700px)');
   const isMobile = () => mobileMedia.matches;
   function setMobileView(view, {push = false, replace = false} = {}) {
-    if (!['home', 'workspace', 'file', 'agent'].includes(view)) view = 'home';
+    if (!['home', 'workspace', 'file', 'session'].includes(view)) view = 'home';
     const changed = state.mobileView !== view;
     state.mobileView = view;
     document.body.dataset.mobileView = view;
     $('workspaceHeading').textContent = view === 'home' ? 'Workspace' : state.workspace?.label || 'Workspace';
-    $('mobileAgentActions').closest('.toolbar')?.classList.remove('actions-open');
-    if (view === 'agent') markViewedSeen();
+    $('mobileSessionActions').closest('.toolbar')?.classList.remove('actions-open');
+    if (view === 'session') markViewedSeen();
     if (!isMobile()) return;
     const historyState = {...(history.state || {}), rpView: view};
     if (replace) history.replaceState(historyState, '');
@@ -249,12 +249,12 @@
   }
   const postBackend = (backendId, url, body = {}) =>
     requestBackend(backendId, url, {method: 'POST', body: JSON.stringify(body)});
-  const requestAgent = (agentId, suffix = '', options = {}) => {
-    const {backendId, remoteId} = splitResourceKey(agentId);
-    return requestBackend(backendId, `/api/v1/agents/${encodeURIComponent(remoteId)}${suffix}`, options);
+  const requestSession = (sessionKey, suffix = '', options = {}) => {
+    const {backendId, remoteId} = splitResourceKey(sessionKey);
+    return requestBackend(backendId, `/api/v1/sessions/${encodeURIComponent(remoteId)}${suffix}`, options);
   };
-  const postAgent = (agentId, suffix = '', body = {}) =>
-    requestAgent(agentId, suffix, {method: 'POST', body: JSON.stringify(body)});
+  const postSession = (sessionKey, suffix = '', body = {}) =>
+    requestSession(sessionKey, suffix, {method: 'POST', body: JSON.stringify(body)});
 
   function openPair(backend = null) {
     if ($('pairDialog').open) return;
@@ -303,8 +303,8 @@
   }
 
   /**
-   * Voice input belongs to the shared composer and the local speech backend, not to an Agent: only that
-   * backend going away (or no `backendId`: everything) cancels it. The Agent's backend only supplies
+   * Voice input belongs to the shared composer and the local speech backend, not to a session: only that
+   * backend going away (or no `backendId`: everything) cancels it. The session's backend only supplies
    * correction context, which falls back to none when it cannot be read.
    */
   function cancelVoiceRecording(backendId) {
@@ -319,7 +319,7 @@
       $('voiceInput').disabled = false;
       $('voiceInput').title = '开始语音输入（Space；输入框内 Alt+Shift+V）';
     }
-    if (!state.mediaAgentId || (backendId && state.mediaBackendId !== backendId)) return;
+    if (!state.mediaSessionKey || (backendId && state.mediaBackendId !== backendId)) return;
     clearTimeout(state.mediaTimer);
     if (state.mediaRecorder) {
       state.mediaRecorder.onstop = null;
@@ -329,27 +329,27 @@
     state.mediaRecorder = null;
     state.mediaStream = null;
     state.mediaChunks = [];
-    state.mediaAgentId = null;
+    state.mediaSessionKey = null;
     state.mediaBackendId = null;
     $('voiceInput').textContent = '🎙';
     $('voiceInput').disabled = false;
     $('voiceInput').classList.remove('recording');
   }
 
-  function clearAgentSelection(backendId) {
+  function clearSessionSelection(backendId) {
     cancelVoiceRecording(backendId);
-    if (backendId && state.agent?.backendId !== backendId) return;
-    state.agent = null;
+    if (backendId && state.session?.backendId !== backendId) return;
+    state.session = null;
     updateVoiceAvailability();
     state.timeline = null;
     sendFocus();
-    localStorage.removeItem('rpAgentId');
-    $('agentTitle').textContent = '请选择 Agent';
-    $('agentStatus').textContent = '';
-    $('agentStateBadge').textContent = '未选择';
-    $('agentStateBadge').className = 'state-badge state-none';
+    localStorage.removeItem('rpSessionKey');
+    $('sessionTitle').textContent = '请选择 Session';
+    $('sessionStatus').textContent = '';
+    $('sessionStateBadge').textContent = '未选择';
+    $('sessionStateBadge').className = 'state-badge state-none';
     $('contextUsage').hidden = true;
-    $('messages').innerHTML = '<div class="empty">选择或创建 Agent 开始对话</div>';
+    $('messages').innerHTML = '<div class="empty">选择或创建 Session 开始对话</div>';
     state.extensionStatus.clear();
     state.widgets.clear();
     renderExtensionStatus();
@@ -366,9 +366,9 @@
     state.terminal = null;
     localStorage.removeItem('rpTerminalId');
     if (state.selectedKind === 'terminal') {
-      state.selectedKind = 'agent';
-      localStorage.rpSelectedKind = 'agent';
-      showAgentView();
+      state.selectedKind = 'session';
+      localStorage.rpSelectedKind = 'session';
+      showSessionView();
     }
   }
 
@@ -377,17 +377,17 @@
     if (state.voiceAudio.backendId === backend.id) stopVoiceAudio();
     backendRegistry.deactivate(backend, status, error);
     // Its advice, watches, and schedule alerts come back on reconnect.
-    for (const agentId of [...state.advice.keys()])
-      if (splitResourceKey(agentId).backendId === backend.id) state.advice.delete(agentId);
-    for (const agentId of [...state.watches.keys()])
-      if (splitResourceKey(agentId).backendId === backend.id) state.watches.delete(agentId);
-    for (const agentId of [...state.unseen.keys()])
-      if (splitResourceKey(agentId).backendId === backend.id) state.unseen.delete(agentId);
+    for (const sessionKey of [...state.advice.keys()])
+      if (splitResourceKey(sessionKey).backendId === backend.id) state.advice.delete(sessionKey);
+    for (const sessionKey of [...state.watches.keys()])
+      if (splitResourceKey(sessionKey).backendId === backend.id) state.watches.delete(sessionKey);
+    for (const sessionKey of [...state.unseen.keys()])
+      if (splitResourceKey(sessionKey).backendId === backend.id) state.unseen.delete(sessionKey);
     agentCalls.backendGone(backend.id);
     state.scheduleAlerts = state.scheduleAlerts.filter(alert => alert.backendId !== backend.id);
     renderScheduleBadge();
     clearWorkspaceSelection(backend.id);
-    clearAgentSelection(backend.id);
+    clearSessionSelection(backend.id);
     clearTerminalSelection(backend.id);
   }
 
@@ -406,7 +406,7 @@
   async function disconnectAll(reason = '已断开全部连接') {
     for (const backend of state.backends) deactivateBackendState(backend, 'off');
     clearWorkspaceSelection();
-    clearAgentSelection();
+    clearSessionSelection();
     clearTerminalSelection();
     syncSessionLists();
     updateVoiceAvailability();
@@ -458,7 +458,7 @@
     );
   }
   function transcriptionBackend() {
-    if (!state.agent || backendOf(state.agent.backendId)?.status !== 'connected') return null;
+    if (!state.session || backendOf(state.session.backendId)?.status !== 'connected') return null;
     const backend = localBackend();
     return backend?.voiceSttEnabled ? backend : null;
   }
@@ -546,9 +546,9 @@
   }
 
   async function refreshBackendData(backend) {
-    const [workspaces, agents, terminals] = await Promise.all([
+    const [workspaces, sessions, terminals] = await Promise.all([
       requestBackend(backend.id, '/api/v1/workspaces'),
-      requestBackend(backend.id, '/api/v1/agents'),
+      requestBackend(backend.id, '/api/v1/sessions'),
       requestBackend(backend.id, '/api/v1/terminals')
     ]);
     if (backend.status !== 'connected') return;
@@ -557,7 +557,9 @@
       backendId: backend.id,
       backendName: backend.name
     }));
-    backend.agents = agents.map(agent => backendRegistry.stamp(backend, agent, 'agentId'));
+    backend.sessions = sessions.map(session =>
+      backendRegistry.stamp(backend, session, 'sessionId', 'sessionKey')
+    );
     backend.terminals = terminals.map(terminal => backendRegistry.stamp(backend, terminal, 'terminalId'));
     syncSessionLists();
   }
@@ -573,11 +575,11 @@
   }
 
   async function restorePreviousSelection() {
-    if (state.agent || state.terminal) return;
+    if (state.session || state.terminal) return;
     const terminal = state.terminals.find(item => item.terminalId === localStorage.rpTerminalId);
-    const agent = state.agents.find(item => item.agentId === localStorage.rpAgentId);
+    const session = state.sessions.find(item => item.sessionKey === localStorage.rpSessionKey);
     if (localStorage.rpSelectedKind === 'terminal' && terminal) await selectTerminal(terminal, false);
-    else if (agent) await selectAgent(agent, false);
+    else if (session) await selectSession(session, false);
   }
 
   const visibleWorkspaces = () => backendRegistry.resources('workspaces', state.backendFilter);
@@ -684,11 +686,11 @@
         remove.textContent = '删除';
         remove.onclick = async () => {
           if (!confirm(`删除 backend「${backend.name}」？只影响这个页面，不会停止该机器上的服务。`)) return;
-          const agentIds = backend.agents.map(agent => agent.agentId);
+          const sessionKeys = backend.sessions.map(session => session.sessionKey);
           deactivateBackendState(backend, 'off');
           backendRegistry.remove(backend);
           persistConnections();
-          for (const agentId of agentIds) sessionKeyboard.unbind(agentId);
+          for (const sessionKey of sessionKeys) sessionKeyboard.unbind(sessionKey);
           if (state.backendFilter === backend.id) {
             state.backendFilter = '';
             localStorage.removeItem('rpBackendFilter');
@@ -819,7 +821,7 @@
     event.preventDefault();
     state.contextTarget = target;
     const isDirectory = target.type === 'directory';
-    $('menuStartAgent').hidden = !isDirectory;
+    $('menuStartSession').hidden = !isDirectory;
     $('menuOpenTerminal').hidden = !isDirectory;
     const menu = $('contextMenu');
     menu.hidden = false;
@@ -894,9 +896,9 @@
       query: match[2] ?? match[3] ?? ''
     };
   }
-  // Relative @ paths start at the Agent's cwd, because that is how the Agent reads them.
-  const mentionBase = () => state.agent?.cwd || (state.workspace ? absolutePath(state.treePath) : null);
-  const mentionBackendId = () => state.agent?.backendId || state.workspace?.backendId;
+  // Relative @ paths start at the session's cwd, because that is how the session reads them.
+  const mentionBase = () => state.session?.cwd || (state.workspace ? absolutePath(state.treePath) : null);
+  const mentionBackendId = () => state.session?.backendId || state.workspace?.backendId;
   /** A Workspace-relative path as the composer writes it after `@`. */
   function mentionValue(relativePath) {
     const base = mentionBase(),
@@ -1047,7 +1049,7 @@
         $('mentionItems').textContent = error.status === 404 ? '路径不存在' : error.message;
     }
   }
-  /** Up one directory: the @ token becomes the parent, written relative to the Agent cwd when inside it. */
+  /** Up one directory: the @ token becomes the parent, written relative to the session cwd when inside it. */
   function mentionParent() {
     if (state.mentionDir === null) return;
     const base = mentionBase(),
@@ -1086,9 +1088,9 @@
     const match = before.match(/^\/([^\s]*)$/);
     return match ? {end, query: match[1]} : null;
   }
-  async function loadCommands(agentId) {
-    if (state.commandsAgentId === agentId) return state.commands;
-    const commands = await requestAgent(agentId, '/commands');
+  async function loadCommands(sessionKey) {
+    if (state.commandsSessionKey === sessionKey) return state.commands;
+    const commands = await requestSession(sessionKey, '/commands');
     return Array.isArray(commands) ? commands : [];
   }
   function setCommandSelection(index) {
@@ -1142,24 +1144,28 @@
     );
   }
   async function openCommandPicker(query = '') {
-    if (!state.agent) return;
-    const agentId = state.agent.agentId,
+    if (!state.session) return;
+    const sessionKey = state.session.sessionKey,
       request = ++state.commandRequest;
     closeLibrary();
     $('commandPicker').hidden = false;
-    if (state.commandsAgentId !== agentId) {
+    if (state.commandsSessionKey !== sessionKey) {
       state.commands = [];
       $('commandItems').textContent = '正在加载命令…';
     }
     try {
-      const commands = await loadCommands(agentId);
-      if (request !== state.commandRequest || state.agent?.agentId !== agentId || $('commandPicker').hidden)
+      const commands = await loadCommands(sessionKey);
+      if (
+        request !== state.commandRequest ||
+        state.session?.sessionKey !== sessionKey ||
+        $('commandPicker').hidden
+      )
         return;
       state.commands = commands;
-      state.commandsAgentId = agentId;
+      state.commandsSessionKey = sessionKey;
       renderCommandItems(query);
     } catch (error) {
-      if (request === state.commandRequest && state.agent?.agentId === agentId) {
+      if (request === state.commandRequest && state.session?.sessionKey === sessionKey) {
         state.commands = [];
         $('commandItems').textContent = '无法加载命令';
         console.error('Unable to load slash commands', error);
@@ -1173,11 +1179,11 @@
     state.commandIndex = 0;
   }
 
-  // Prompt library: composer history and Pi prompt templates, both kept by the selected Agent's backend
+  // Prompt library: composer history and Pi prompt templates, both kept by the selected session's backend
   // so every browser of that backend shares them.
   const promptLibrary = window.PromptLibrary;
   const libraryBackendId = () =>
-    state.selectedKind === 'agent' && state.agent ? state.agent.backendId : null;
+    state.selectedKind === 'session' && state.session ? state.session.backendId : null;
   async function loadPromptHistory(backendId = libraryBackendId()) {
     if (!backendId || backendOf(backendId)?.status !== 'connected') return;
     const request = ++state.promptHistory.request;
@@ -1202,7 +1208,7 @@
     state.historyNav = {index: -1, draft: ''};
   }
   async function loadPromptTemplates(backendId = libraryBackendId()) {
-    // Only the selected Agent's backend: the rows' edit and delete buttons act on that backend.
+    // Only the selected session's backend: the rows' edit and delete buttons act on that backend.
     if (!backendId || backendId !== libraryBackendId()) return;
     const request = ++state.library.request;
     try {
@@ -1229,13 +1235,13 @@
     $('librarySave').hidden = state.library.tab !== 'templates';
   }
   function openLibrary(tab = state.library.tab) {
-    if (!state.agent) return toast('请先创建或选择 Agent');
+    if (!state.session) return toast('请先创建或选择 Session');
     closeCommandPicker();
     closeMention();
     setLibraryTab(tab);
     $('libraryFilter').value = '';
     $('libraryPicker').hidden = false;
-    if (state.library.backendId !== state.agent.backendId) state.library.templates = [];
+    if (state.library.backendId !== state.session.backendId) state.library.templates = [];
     renderLibraryItems();
     void loadPromptTemplates();
     void loadPromptHistory();
@@ -1330,7 +1336,7 @@
   }
   async function editPromptTemplate(template = null, initialContent = '') {
     const backendId = libraryBackendId();
-    if (!backendId) return toast('请先选择 Agent');
+    if (!backendId) return toast('请先选择 Session');
     const result = await modal(
       template ? `编辑模板 /${template.name}` : '保存为提示词模板',
       body => {
@@ -1395,15 +1401,15 @@
     }
   }
 
-  function agentName(agent) {
-    return agent.sessionName || agent.name;
+  function sessionName(session) {
+    return session.sessionName || session.name;
   }
-  function agentLabel(agent) {
-    if (agentName(agent)) return agentName(agent);
-    return agent.cwd || agent.agentId;
+  function sessionLabel(session) {
+    if (sessionName(session)) return sessionName(session);
+    return session.cwd || session.sessionKey;
   }
-  function agentSubtitle(agent) {
-    return agentName(agent) ? agent.cwd : agent.agentId;
+  function sessionSubtitle(session) {
+    return sessionName(session) ? session.cwd : session.sessionKey;
   }
   function updateKeyboardUi(connection) {
     const connected = connection?.connected ?? sessionKeyboard.connected,
@@ -1426,19 +1432,20 @@
     const slots = $('keyboardSlots');
     if (!slots) return;
     const focusedId = slots.contains(document.activeElement) ? document.activeElement.id : '';
-    const agents = new Map(state.agents.map(agent => [agent.agentId, agent]));
-    const canBind = hasConnection() && state.agents.some(agent => !sessionKeyboard.getBinding(agent.agentId));
+    const sessions = new Map(state.sessions.map(session => [session.sessionKey, session]));
+    const canBind =
+      hasConnection() && state.sessions.some(session => !sessionKeyboard.getBinding(session.sessionKey));
     slots.replaceChildren(
       ...Array.from({length: 6}, (_, slot) => {
         const binding = sessionKeyboard.getSlot(slot),
-          agent = binding && agents.get(binding.agentId);
+          session = binding && sessions.get(binding.sessionKey);
         const el = document.createElement('div');
         el.className = 'keyboard-slot';
         el.style.setProperty('--key-color', binding?.color || '#586174');
         const title = document.createElement('b');
         title.textContent = `键 ${slot + 1}${binding ? ' · ' + binding.color : ''}`;
         const detail = document.createElement('small');
-        detail.textContent = binding ? (agent ? agentLabel(agent) : 'Session 当前不可用') : '未绑定';
+        detail.textContent = binding ? (session ? sessionLabel(session) : 'Session 当前不可用') : '未绑定';
         const actions = document.createElement('div');
         actions.className = 'keyboard-slot-actions';
         if (binding) {
@@ -1459,7 +1466,7 @@
         action.onclick = async () => {
           try {
             if (binding) {
-              sessionKeyboard.unbind(binding.agentId);
+              sessionKeyboard.unbind(binding.sessionKey);
               toast('已取消键盘按键绑定');
             } else await bindKeyboard({slot});
           } catch (error) {
@@ -1477,7 +1484,7 @@
     onKey: openBoundSession,
     onStateChange: updateKeyboardUi,
     onBindingsChange: () => {
-      renderAgentList();
+      renderSessionList();
       renderKeyboardBindings();
     },
     onError: error => {
@@ -1487,11 +1494,11 @@
   });
   /** A key of the six-key keyboard, or digit 1-6 on the computer keyboard, opens its bound session. */
   function openBoundSession(binding) {
-    const agent = state.agents.find(item => item.agentId === binding.agentId);
-    if (!agent) return toast(`按键 ${binding.slot + 1} 绑定的 Session 当前不可用`);
-    if (state.selectedKind === 'agent' && state.agent?.agentId === agent.agentId)
-      return navigateMobile('agent');
-    selectAgent(agent).catch(error => toast(error.message));
+    const session = state.sessions.find(item => item.sessionKey === binding.sessionKey);
+    if (!session) return toast(`按键 ${binding.slot + 1} 绑定的 Session 当前不可用`);
+    if (state.selectedKind === 'session' && state.session?.sessionKey === session.sessionKey)
+      return navigateMobile('session');
+    selectSession(session).catch(error => toast(error.message));
   }
   const formatTokens = value => {
     const n = Number(value);
@@ -1518,22 +1525,22 @@
   const activityView = window.ActivityView.createActivityView(serverNow);
   setInterval(activityView.tick, 1000);
   /**
-   * Each Agent or Terminal owns one card, built once with a fixed set of elements. A change to an item
+   * Each session or Terminal owns one card, built once with a fixed set of elements. A change to an item
    * only sets text, classes and visibility on its own card (renderListItem); no element is created or
-   * removed. renderAgentList decides which cards are listed and in which order, and only moves the
+   * removed. renderSessionList decides which cards are listed and in which order, and only moves the
    * cards that are out of place. A card goes away only with its item.
    */
   let listCards = new Map();
   const listKey = (kind, id) => `${kind}:${id}`;
-  const AGENT_CARD =
-    '<div class="agent-top"><span class="cross-agent-tag" hidden title="已开启跨 Agent 通信：可查看、创建并调度其他 Agent">跨 Agent</span><span class="unseen-mark" hidden title="有新结果未查看">●</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="agent-activity" hidden></div><div class="agent-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
+  const SESSION_CARD =
+    '<div class="session-top"><span class="cross-agent-tag" hidden title="已开启跨 Agent 通信：可查看、创建并调度其他 Agent">跨 Agent</span><span class="unseen-mark" hidden title="有新结果未查看">●</span><b></b><span class="advice-mark" hidden></span><span class="state-badge"></span><span class="key-binding" hidden></span><span class="template-tag" hidden></span><span class="backend-tag" hidden></span></div><small></small><div class="session-activity" hidden></div><div class="session-context"><span>Context</span><div class="mini-track"><i></i></div><span class="context-text"></span></div>';
   const TERMINAL_CARD =
-    '<div class="agent-top"><span class="terminal-kind">&gt;_</span><b></b><span class="state-badge"></span><span class="backend-tag" hidden></span></div><small></small>';
+    '<div class="session-top"><span class="terminal-kind">&gt;_</span><b></b><span class="state-badge"></span><span class="backend-tag" hidden></span></div><small></small>';
   function createListCard(kind, id) {
     const el = document.createElement('div');
-    el.className = 'agent';
+    el.className = 'session';
     el.dataset.itemId = id;
-    el.innerHTML = kind === 'agent' ? AGENT_CARD : TERMINAL_CARD;
+    el.innerHTML = kind === 'session' ? SESSION_CARD : TERMINAL_CARD;
     const part = selector => el.querySelector(selector);
     const card = {
       kind,
@@ -1552,13 +1559,13 @@
       unseen: part('.unseen-mark'),
       key: part('.key-binding'),
       template: part('.template-tag'),
-      activityLine: part('.agent-activity'),
-      context: part('.agent-context'),
+      activityLine: part('.session-activity'),
+      context: part('.session-context'),
       bar: part('.mini-track i'),
       usage: part('.context-text')
     };
     const openMenu = event => showItemContextMenu(event, card.kind, card.item);
-    el.onclick = () => (kind === 'agent' ? selectAgent(card.item) : selectTerminal(card.item));
+    el.onclick = () => (kind === 'session' ? selectSession(card.item) : selectTerminal(card.item));
     el.oncontextmenu = openMenu;
     enableLongPressMenu(el, openMenu);
     return card;
@@ -1569,8 +1576,8 @@
   };
   /** Bring one card in line with its item. */
   function updateListCard(card, item) {
-    const isAgent = card.kind === 'agent',
-      selectedId = isAgent ? state.agent?.agentId : state.terminal?.terminalId;
+    const isSession = card.kind === 'session',
+      selectedId = isSession ? state.session?.sessionKey : state.terminal?.terminalId;
     card.item = item;
     card.el.classList.toggle('selected', state.selectedKind === card.kind && selectedId === card.id);
     card.el.classList.toggle('cursor', shortcuts.isCursor(card.listKey));
@@ -1579,19 +1586,19 @@
       card.el.classList.add(item.status);
       card.status = item.status;
     }
-    setProp(card.name, 'textContent', isAgent ? agentLabel(item) : item.title || 'Terminal');
-    setProp(card.subtitle, 'textContent', (isAgent ? agentSubtitle(item) : item.cwd) || '');
+    setProp(card.name, 'textContent', isSession ? sessionLabel(item) : item.title || 'Terminal');
+    setProp(card.subtitle, 'textContent', (isSession ? sessionSubtitle(item) : item.cwd) || '');
     setProp(card.badge, 'className', `state-badge state-${item.status}`);
     setProp(card.badge, 'textContent', item.status);
     setProp(card.backend, 'hidden', connectedBackends().length < 2);
     setProp(card.backend, 'textContent', item.backendName || '');
     setProp(card.backend, 'title', `来自 backend ${item.backendName}`);
-    if (!isAgent) return;
+    if (!isSession) return;
     if (card.crossAgent) setProp(card.crossAgent, 'hidden', !item.crossAgent);
-    const unseen = state.unseen.has(item.agentId);
+    const unseen = state.unseen.has(item.sessionKey);
     card.el.classList.toggle('unseen', unseen);
     setProp(card.unseen, 'hidden', !unseen);
-    const advice = state.advice.get(item.agentId);
+    const advice = state.advice.get(item.sessionKey);
     setProp(card.advice, 'hidden', !advice);
     if (advice) {
       const [icon, label] = adviceSummary(advice);
@@ -1603,7 +1610,7 @@
       setProp(card.advice, 'textContent', icon);
       setProp(card.advice, 'title', `跟进建议：${label}`);
     }
-    const binding = sessionKeyboard.getBinding(item.agentId);
+    const binding = sessionKeyboard.getBinding(item.sessionKey);
     setProp(card.key, 'hidden', !binding);
     if (binding) {
       if (card.key.style.getPropertyValue('--key-color') !== binding.color)
@@ -1622,12 +1629,12 @@
         `System Prompt 模板：${templateName}（${templateModeText(template.mode)}，创建时固定）`
       );
     }
-    const usage = state.contexts.get(item.agentId);
-    setProp(card.context, 'className', `agent-context ${usageLevel(usage)}`.trim());
+    const usage = state.contexts.get(item.sessionKey);
+    setProp(card.context, 'className', `session-context ${usageLevel(usage)}`.trim());
     setProp(card.bar.style, 'width', `${Math.min(100, Math.max(0, Number(usage?.percent) || 0))}%`);
     setProp(card.usage, 'textContent', `${usageText(usage)} · ${costText(usage)}`);
     // Elapsed times in the activity line tick in place; see ActivityView.
-    const activity = state.activities.get(item.agentId);
+    const activity = state.activities.get(item.sessionKey);
     if (card.activity !== activity) {
       card.activity = activity;
       activityView.updateLine(card.activityLine, activity, item.backendId);
@@ -1637,7 +1644,7 @@
   function renderListItem(kind, id) {
     const card = listCards.get(listKey(kind, id));
     if (card) updateListCard(card, card.item);
-    if (kind === 'agent' && state.unseen.has(id)) renderUnseenPanel();
+    if (kind === 'session' && state.unseen.has(id)) renderUnseenPanel();
   }
   const recentTime = (value, fallback) => {
     const time = Date.parse(value || fallback || '');
@@ -1651,18 +1658,18 @@
   function matchesSessionFilter({kind, item}, query) {
     const tokens = normalizeFilterText(query).trim().split(/\s+/).filter(Boolean);
     if (!tokens.length) return true;
-    const title = normalizeFilterText(kind === 'agent' ? agentLabel(item) : item.title || 'Terminal');
+    const title = normalizeFilterText(kind === 'session' ? sessionLabel(item) : item.title || 'Terminal');
     const cwd = normalizeFilterText(item.cwd);
     return tokens.every(token => title.includes(token) || cwd.includes(token));
   }
   /**
-   * The listed Agents and Terminals, before paging: newest first by `lastActiveAt` (an Agent's last run
+   * The listed sessions and Terminals, before paging: newest first by `lastActiveAt` (a session's last run
    * start, a Terminal's last input, or creation). Nothing else changes it, so no other update reorders
    * the list.
    */
   function sessionEntries({applyFilter = true} = {}) {
     const entries = [
-      ...state.agents.map(item => ({kind: 'agent', item})),
+      ...state.sessions.map(item => ({kind: 'session', item})),
       ...state.terminals.map(item => ({kind: 'terminal', item}))
     ].sort(
       (a, b) =>
@@ -1674,24 +1681,24 @@
     const query = applyFilter ? String(state.sessionFilter || '').trim() : '';
     return query ? byBackend.filter(entry => matchesSessionFilter(entry, query)) : byBackend;
   }
-  function renderAgentList() {
+  function renderSessionList() {
     const query = String(state.sessionFilter || '').trim();
     const totalItems = sessionEntries({applyFilter: false});
     const allItems = query ? totalItems.filter(entry => matchesSessionFilter(entry, query)) : totalItems;
     // Cards live as long as their items, so filtering or paging only hides and shows them.
     const cards = new Map();
     for (const [kind, items] of [
-      ['agent', state.agents],
+      ['session', state.sessions],
       ['terminal', state.terminals]
     ])
       for (const item of items) {
-        const key = listKey(kind, kind === 'agent' ? item.agentId : item.terminalId);
+        const key = listKey(kind, kind === 'session' ? item.sessionKey : item.terminalId);
         if (listCards.has(key)) cards.set(key, listCards.get(key));
       }
     listCards = cards;
-    const items = allItems.slice(0, state.agentVisibleCount);
+    const items = allItems.slice(0, state.sessionVisibleCount);
     const nodes = items.map(({kind, item}) => {
-      const id = kind === 'agent' ? item.agentId : item.terminalId,
+      const id = kind === 'session' ? item.sessionKey : item.terminalId,
         key = listKey(kind, id);
       if (!listCards.has(key)) listCards.set(key, createListCard(kind, id));
       const card = listCards.get(key);
@@ -1699,7 +1706,7 @@
       return card.el;
     });
     // Take out cards that are no longer shown and move only the cards that are out of place.
-    const list = $('agents'),
+    const list = $('sessions'),
       shown = new Set(nodes);
     for (const node of [...list.children]) if (!shown.has(node)) node.remove();
     nodes.forEach((node, index) => {
@@ -1707,132 +1714,139 @@
     });
     if (query && !nodes.length) {
       const empty = document.createElement('div');
-      empty.className = 'agent-empty';
+      empty.className = 'session-empty';
       empty.textContent = '没有匹配的 Session';
       list.append(empty);
     }
     const clearButton = $('clearSessionFilter');
     if (clearButton) clearButton.hidden = !state.sessionFilter;
-    $('agentListCount').textContent = query
+    $('sessionListCount').textContent = query
       ? `匹配 ${items.length} / ${allItems.length}（共 ${totalItems.length}）`
       : `已显示 ${items.length} / ${allItems.length}`;
-    $('loadMoreAgents').hidden = items.length >= allItems.length;
-    $('loadMoreAgents').disabled = items.length >= allItems.length;
+    $('loadMoreSessions').hidden = items.length >= allItems.length;
+    $('loadMoreSessions').disabled = items.length >= allItems.length;
     renderUnseenPanel();
   }
-  async function loadAgentContexts(agents = state.agents) {
+  async function loadSessionContexts(sessions = state.sessions) {
     await Promise.allSettled(
-      agents.map(async agent => {
-        const session = await requestAgent(agent.agentId, '/session?summary=true');
-        agent.sessionName = session.sessionName || undefined;
-        state.contexts.set(agent.agentId, sessionUsage(session));
+      sessions.map(async session => {
+        const info = await requestSession(session.sessionKey, '/info');
+        session.sessionName = info.sessionName || undefined;
+        state.contexts.set(session.sessionKey, sessionUsage(info));
       })
     );
-    renderAgentList();
-    if (state.agent) updateAgentHeader();
+    renderSessionList();
+    if (state.session) updateSessionHeader();
   }
 
   function stampNewItem(backendId, item) {
     const backend = backendOf(backendId);
-    const idProperty = item.terminalId ? 'terminalId' : 'agentId';
-    return backendRegistry.stamp(backend, item, idProperty);
+    return item.terminalId
+      ? backendRegistry.stamp(backend, item, 'terminalId')
+      : backendRegistry.stamp(backend, item, 'sessionId', 'sessionKey');
   }
 
   async function refreshBackendSessions(backend) {
-    const [agents, terminals] = await Promise.all([
-      requestBackend(backend.id, '/api/v1/agents'),
+    const [sessions, terminals] = await Promise.all([
+      requestBackend(backend.id, '/api/v1/sessions'),
       requestBackend(backend.id, '/api/v1/terminals')
     ]);
     if (backend.status !== 'connected') return;
-    backend.agents = agents.map(agent => backendRegistry.stamp(backend, agent, 'agentId'));
+    backend.sessions = sessions.map(session =>
+      backendRegistry.stamp(backend, session, 'sessionId', 'sessionKey')
+    );
     backend.terminals = terminals.map(terminal => backendRegistry.stamp(backend, terminal, 'terminalId'));
   }
 
   function syncSessionLists() {
-    state.agents = backendRegistry.resources('agents');
+    state.sessions = backendRegistry.resources('sessions');
     state.terminals = backendRegistry.resources('terminals');
-    if (state.agent) {
-      const current = state.agents.find(agent => agent.agentId === state.agent.agentId);
-      if (current) Object.assign(state.agent, current);
-      else clearAgentSelection(state.agent.backendId);
+    if (state.session) {
+      const current = state.sessions.find(session => session.sessionKey === state.session.sessionKey);
+      if (current) Object.assign(state.session, current);
+      else clearSessionSelection(state.session.backendId);
     }
     if (state.terminal) {
       const current = state.terminals.find(terminal => terminal.terminalId === state.terminal.terminalId);
       if (current) Object.assign(state.terminal, current);
       else clearTerminalSelection(state.terminal.backendId);
     }
-    sessionKeyboard.setAgents(state.agents);
-    renderAgentList();
+    sessionKeyboard.setSessions(state.sessions);
+    renderSessionList();
     renderKeyboardBindings();
   }
 
-  async function refreshAgents(selectPrevious = false) {
+  async function refreshSessions(selectPrevious = false) {
     if (!hasConnection()) return;
-    const previousAgentId = state.agent?.agentId || localStorage.rpAgentId;
+    const previousSessionKey = state.session?.sessionKey || localStorage.rpSessionKey;
     const previousTerminalId = state.terminal?.terminalId || localStorage.rpTerminalId;
     await Promise.allSettled(connectedBackends().map(refreshBackendSessions));
     syncSessionLists();
 
-    renderAgentList();
+    renderSessionList();
     if (!selectPrevious) return;
     const terminal = state.terminals.find(item => item.terminalId === previousTerminalId);
-    const agent = state.agents.find(item => item.agentId === previousAgentId);
+    const session = state.sessions.find(item => item.sessionKey === previousSessionKey);
     if (localStorage.rpSelectedKind === 'terminal' && terminal) await selectTerminal(terminal, false);
-    else if (agent) await selectAgent(agent, false);
+    else if (session) await selectSession(session, false);
   }
   function renderActivityBar() {
     const bar = $('activityBar'),
-      agent = state.selectedKind === 'agent' ? state.agent : null,
-      nodes = agent ? activityView.bar(state.activities.get(agent.agentId), agent.backendId) : [];
+      session = state.selectedKind === 'session' ? state.session : null,
+      nodes = session ? activityView.bar(state.activities.get(session.sessionKey), session.backendId) : [];
     bar.replaceChildren(...nodes);
     bar.hidden = !nodes.length;
     // A pending safe pause can be withdrawn with the same button until a model request was withheld.
-    const pause = agent ? state.activities.get(agent.agentId)?.pauseRequested : null,
+    const pause = session ? state.activities.get(session.sessionKey)?.pauseRequested : null,
       button = $('safePause');
     button.textContent = pause?.reached ? '暂停中…' : pause ? '取消暂停' : '安全暂停';
     button.disabled = !!pause?.reached;
   }
-  function setAgentActivity(agentId, activity) {
+  function setSessionActivity(sessionKey, activity) {
     // A pause request outlives the run (agent_end → agent_settled); its safe_pause event clears it.
     if (window.ActivityView.isBusy(activity) || activity?.pauseRequested)
-      state.activities.set(agentId, activity);
-    else state.activities.delete(agentId);
-    sessionKeyboard.setActivity(agentId, activity);
-    refreshToolCards(agentId);
-    renderListItem('agent', agentId);
-    if (state.agent?.agentId === agentId) renderActivityBar();
+      state.activities.set(sessionKey, activity);
+    else state.activities.delete(sessionKey);
+    sessionKeyboard.setActivity(sessionKey, activity);
+    refreshToolCards(sessionKey);
+    renderListItem('session', sessionKey);
+    if (state.session?.sessionKey === sessionKey) renderActivityBar();
   }
-  function setAgentStatus(agentId, status) {
-    const agent = state.agents.find(x => x.agentId === agentId);
-    if (!agent) {
-      void refreshAgents();
+  function setSessionStatus(sessionKey, status) {
+    const session = state.sessions.find(x => x.sessionKey === sessionKey);
+    if (!session) {
+      void refreshSessions();
       return null;
     }
     // Every event reports the status; only a change re-sorts the list, never each delta.
-    if (agent.status === status) return agent;
-    agent.status = status;
-    if (state.agent?.agentId === agentId) state.agent.status = status;
-    sessionKeyboard.updateAgent(agent);
-    renderAgentList();
-    updateAgentHeader();
-    if (state.selectedKind === 'agent' && state.agent && state.watches.get(state.agent.agentId)?.length)
+    if (session.status === status) return session;
+    session.status = status;
+    if (state.session?.sessionKey === sessionKey) state.session.status = status;
+    sessionKeyboard.updateSession(session);
+    renderSessionList();
+    updateSessionHeader();
+    if (
+      state.selectedKind === 'session' &&
+      state.session &&
+      state.watches.get(state.session.sessionKey)?.length
+    )
       renderWatchBar();
-    if (state.agent?.agentId === agentId) {
+    if (state.session?.sessionKey === sessionKey) {
       const picker = $('sendMode');
       if (status === 'streaming' || status === 'waiting_for_user') {
         if (picker.value === 'prompt') picker.value = 'follow-up';
       } else picker.value = 'prompt';
     }
-    return agent;
+    return session;
   }
-  function updateAgentHeader(agent = state.agent) {
-    if (!agent) return;
-    $('agentTitle').textContent = agentLabel(agent);
-    $('agentStatus').textContent = agentSubtitle(agent);
-    const badge = $('agentStateBadge');
-    badge.textContent = agent.status;
-    badge.className = `state-badge state-${agent.status}`;
-    const usage = state.contexts.get(agent.agentId),
+  function updateSessionHeader(session = state.session) {
+    if (!session) return;
+    $('sessionTitle').textContent = sessionLabel(session);
+    $('sessionStatus').textContent = sessionSubtitle(session);
+    const badge = $('sessionStateBadge');
+    badge.textContent = session.status;
+    badge.className = `state-badge state-${session.status}`;
+    const usage = state.contexts.get(session.sessionKey),
       panel = $('contextUsage');
     panel.hidden = false;
     $('contextText').textContent = `Context ${usageText(usage)} · ${costText(usage)}`;
@@ -1841,8 +1855,8 @@
     panel.className = `context-usage ${usageLevel(usage)}`;
     renderActivityBar();
   }
-  function showAgentView() {
-    $('agentToolbar').hidden = false;
+  function showSessionView() {
+    $('sessionToolbar').hidden = false;
     $('terminalToolbar').hidden = true;
     $('terminalView').hidden = true;
     $('widgets').hidden = false;
@@ -1918,11 +1932,11 @@
     term.onData(data => {
       if (state.terminalWs?.readyState !== WebSocket.OPEN) return;
       state.terminalWs.send(JSON.stringify({type: 'input', data}));
-      // Typing moves the Terminal up the list, as the server does; see renderAgentList.
+      // Typing moves the Terminal up the list, as the server does; see renderSessionList.
       const listed = state.terminals.find(item => item.terminalId === state.terminal?.terminalId);
       if (listed) {
         listed.lastActiveAt = new Date(serverNow(listed.backendId)).toISOString();
-        renderAgentList();
+        renderSessionList();
       }
     });
     term.onResize(size => {
@@ -1992,7 +2006,7 @@
             terminal.exitCode = message.exitCode;
             updateTerminalHeader();
             renderListItem('terminal', terminal.terminalId);
-            void refreshAgents();
+            void refreshSessions();
           } else if (message.type === 'error') toast(message.message);
         } catch (error) {
           console.error(error);
@@ -2025,7 +2039,7 @@
     badge.className = `state-badge state-${terminal.status}`;
   }
   /**
-   * Mentions, cwd defaults and "start agent here" all read the selected Workspace, so selecting a
+   * Mentions, cwd defaults and "start session here" all read the selected Workspace, so selecting a
    * session on another Backend must move the file browser with it. Without this the browser keeps
    * pointing at the previous machine and inserts its paths into prompts sent elsewhere.
    *
@@ -2033,8 +2047,8 @@
    * load is asynchronous, so waiting for it would let a slow tree restore the older selection.
    */
   async function syncWorkspaceForSelection(item) {
-    // An Agent outside every Workspace (a standalone scheduled run) has no tree to show.
-    if (item.agentId && !item.workspaceId) return;
+    // A session outside every Workspace (a standalone scheduled run) has no tree to show.
+    if (item.sessionKey && !item.workspaceId) return;
     const backend = backendOf(item.backendId);
     if (!backend || backend.status !== 'connected') return;
     if (ownsPath(state.workspace, item)) return;
@@ -2055,23 +2069,23 @@
     shortcuts.noteSelection(listKey('terminal', terminal.terminalId));
     localStorage.rpTerminalId = terminal.terminalId;
     localStorage.rpSelectedKind = 'terminal';
-    $('agentToolbar').hidden = true;
+    $('sessionToolbar').hidden = true;
     $('terminalToolbar').hidden = false;
     $('terminalView').hidden = false;
     $('widgets').hidden = true;
     $('messages').hidden = true;
     $('prompt').hidden = true;
     updateTerminalHeader();
-    renderAgentList();
+    renderSessionList();
     sendFocus();
-    if (openView) navigateMobile('agent');
+    if (openView) navigateMobile('session');
     void syncWorkspaceForSelection(terminal);
     void connectTerminalSocket(terminal, focus);
   }
-  const autoBindNewSession = agent => sessionKeyboard.autoBind(agent.agentId);
-  async function startAgent(relativePath) {
+  const autoBindNewSession = session => sessionKeyboard.autoBind(session.sessionKey);
+  async function startSession(relativePath) {
     $('contextMenu').hidden = true;
-    await createAgent({cwd: relativePath});
+    await createSession({cwd: relativePath});
   }
   async function openTerminal(relativePath, workspace = state.workspace) {
     if (!workspace) return toast('请先选择 Workspace');
@@ -2106,56 +2120,56 @@
       toast(error.message);
     }
   }
-  async function selectAgent(agent, openView = true) {
-    // The composer is shared by all Agents, so dictation and its correction carry on across a switch.
-    state.selectedKind = 'agent';
+  async function selectSession(session, openView = true) {
+    // The composer is shared by all sessions, so dictation and its correction carry on across a switch.
+    state.selectedKind = 'session';
     state.terminalWs?.close();
     state.terminalWs = null;
-    state.agent = agent;
-    shortcuts.noteSelection(listKey('agent', agent.agentId));
+    state.session = session;
+    shortcuts.noteSelection(listKey('session', session.sessionKey));
     updateVoiceAvailability();
-    const failed = state.failedSends.get(agent.agentId);
+    const failed = state.failedSends.get(session.sessionKey);
     if (failed !== undefined) {
-      state.failedSends.delete(agent.agentId);
+      state.failedSends.delete(session.sessionKey);
       prependInput(failed);
       toast('之前发送失败的消息已放回输入框');
     }
-    localStorage.rpAgentId = agent.agentId;
-    localStorage.rpSelectedKind = 'agent';
-    showAgentView();
-    updateAgentHeader();
+    localStorage.rpSessionKey = session.sessionKey;
+    localStorage.rpSelectedKind = 'session';
+    showSessionView();
+    updateSessionHeader();
     $('sendMode').value =
-      agent.status === 'streaming' || agent.status === 'waiting_for_user' ? 'follow-up' : 'prompt';
-    if (openView) navigateMobile('agent');
-    void syncWorkspaceForSelection(agent);
+      session.status === 'streaming' || session.status === 'waiting_for_user' ? 'follow-up' : 'prompt';
+    if (openView) navigateMobile('session');
+    void syncWorkspaceForSelection(session);
     $('messages').replaceChildren();
     closeCommandPicker();
     closeLibrary();
-    if (state.promptHistory.backendId !== agent.backendId) void loadPromptHistory(agent.backendId);
+    if (state.promptHistory.backendId !== session.backendId) void loadPromptHistory(session.backendId);
     state.commands = [];
-    state.commandsAgentId = null;
+    state.commandsSessionKey = null;
     renderQueueBar();
     renderAdviceBar();
     renderWatchBar();
     markViewedSeen();
     try {
-      loadTimeline(agent);
+      loadTimeline(session);
       await loadSessionIdentity();
     } catch (error) {
       addCard('加载消息失败', error.message, 'error', true);
     }
-    renderAgentList();
-    const backend = backendOf(agent.backendId);
+    renderSessionList();
+    const backend = backendOf(session.backendId);
     if (backend?.ws?.readyState === WebSocket.OPEN)
       backend.ws.send(JSON.stringify({type: 'subscribe_drafts'}));
   }
   async function loadSessionIdentity() {
-    if (!state.agent) return;
-    const session = await requestAgent(state.agent.agentId, '/session?summary=true');
-    state.agent.sessionName = session.sessionName || undefined;
-    state.contexts.set(state.agent.agentId, sessionUsage(session));
-    renderListItem('agent', state.agent.agentId);
-    updateAgentHeader();
+    if (!state.session) return;
+    const info = await requestSession(state.session.sessionKey, '/info');
+    state.session.sessionName = info.sessionName || undefined;
+    state.contexts.set(state.session.sessionKey, sessionUsage(info));
+    renderListItem('session', state.session.sessionKey);
+    updateSessionHeader();
   }
 
   function textContent(content) {
@@ -2375,10 +2389,10 @@
     updateActivityGroup(group, last?.querySelector('.summary-text')?.textContent);
   }
 
-  // ---- Timeline of the viewed Agent. Items never change. Focusing the Agent makes the server send
+  // ---- Timeline of the viewed session. Items never change. Focusing the session makes the server send
   // a snapshot (focus_state), then append items in order on the same socket; anything that is not an
   // append makes it send timeline_reset, and the view takes a new snapshot. A tool's call and result
-  // are two items shown as one card, and whether a call is running comes from the Agent's activity.
+  // are two items shown as one card, and whether a call is running comes from the session's activity.
   // Large bodies load when a card is expanded; they never change, so they are cached for good.
   const TIMELINE_PAGE = 50;
   const CARD_KIND = {
@@ -2438,10 +2452,7 @@
     const timeline = state.timeline,
       key = `${timeline.backendId}|${timeline.sessionId}|${item.id}`;
     if (state.itemBodies.has(key)) return state.itemBodies.get(key);
-    const data = await requestAgent(
-      timeline.agentId,
-      `/sessions/${encodeURIComponent(timeline.sessionId)}/items/${encodeURIComponent(item.id)}`
-    );
+    const data = await requestSession(timeline.sessionKey, `/items/${encodeURIComponent(item.id)}`);
     state.itemBodies.set(key, data.body);
     // The browser's HTTP cache keeps everything; this only makes recent expansions instant.
     if (state.itemBodies.size > 200) state.itemBodies.delete(state.itemBodies.keys().next().value);
@@ -2456,7 +2467,7 @@
   function toolState(card) {
     if (card.result) return card.result.status;
     const timeline = state.timeline,
-      activity = state.activities.get(timeline.agentId),
+      activity = state.activities.get(timeline.sessionKey),
       phase = activity?.phase;
     if (phase?.kind === 'running_tools' && phase.tools.some(tool => tool.toolCallId === card.call.toolCallId))
       return 'running';
@@ -2478,9 +2489,9 @@
     if (card.group) refreshActivityGroup(card.group);
     if (card.details.open) void expandTool(card);
   }
-  /** Refresh the calls still without a result, whose state follows the Agent's activity. */
-  function refreshToolCards(agentId) {
-    if (state.timeline?.agentId !== agentId) return;
+  /** Refresh the calls still without a result, whose state follows the session's activity. */
+  function refreshToolCards(sessionKey) {
+    if (state.timeline?.sessionKey !== sessionKey) return;
     for (const card of state.timeline.toolCards.values()) if (!card.result) updateToolCard(card);
   }
   /** What an expanded tool card shows: the call's arguments, then its result or the output so far. */
@@ -2573,8 +2584,8 @@
   }
   function saveTimelineCache() {
     const timeline = state.timeline;
-    state.timelineCache.delete(timeline.agentId);
-    state.timelineCache.set(timeline.agentId, {
+    state.timelineCache.delete(timeline.sessionKey);
+    state.timelineCache.set(timeline.sessionKey, {
       sessionId: timeline.sessionId,
       items: timeline.items,
       start: timeline.start
@@ -2582,14 +2593,14 @@
     if (state.timelineCache.size > 20) state.timelineCache.delete(state.timelineCache.keys().next().value);
   }
   /**
-   * Show an Agent: its cached timeline at once, then the snapshot the server answers `focus` with.
+   * Show a session: its cached timeline at once, then the snapshot the server answers `focus` with.
    * Until that arrives, detail messages are older than it and are ignored.
-   * `jumpToLatest` is false when a reconnect reloads the Agent being read: the reader keeps their place.
+   * `jumpToLatest` is false when a reconnect reloads the session being read: the reader keeps their place.
    */
-  function loadTimeline(agent, jumpToLatest = true) {
+  function loadTimeline(session, jumpToLatest = true) {
     const timeline = {
-      agentId: agent.agentId,
-      backendId: agent.backendId,
+      sessionKey: session.sessionKey,
+      backendId: session.backendId,
       sessionId: null,
       cards: new Map(),
       toolCards: new Map(),
@@ -2597,13 +2608,13 @@
       items: [],
       start: 0,
       ready: false,
-      // Opening the Agent, not a reconnect: its first snapshot shows the last message.
+      // Opening the session, not a reconnect: its first snapshot shows the last message.
       reveal: jumpToLatest
     };
     state.timeline = timeline;
     discardStreams();
     const box = $('messages'),
-      cached = state.timelineCache.get(agent.agentId),
+      cached = state.timelineCache.get(session.sessionKey),
       top = box.scrollTop;
     if (cached) {
       timeline.sessionId = cached.sessionId;
@@ -2612,19 +2623,20 @@
     if (jumpToLatest || state.followOutput) followLatest(true);
     else box.scrollTop = top;
     if (!sendFocus(true) && !cached) box.innerHTML = '<div class="empty">等待连接 backend…</div>';
-    for (const text of state.uncertainSends.get(agent.agentId) || []) showUncertainSend(agent.agentId, text);
+    for (const text of state.uncertainSends.get(session.sessionKey) || [])
+      showUncertainSend(session.sessionKey, text);
     if (cached && jumpToLatest) revealLastMessage(timeline);
   }
   /** The socket (re)connected: reload what may have changed while it was down. */
-  function reconnectTimeline(agent) {
-    // An Agent opened while disconnected is still waiting for its first snapshot: just ask for it.
-    if (state.timeline?.agentId === agent.agentId && state.timeline.reveal) sendFocus(true);
-    else loadTimeline(agent, false);
+  function reconnectTimeline(session) {
+    // A session opened while disconnected is still waiting for its first snapshot: just ask for it.
+    if (state.timeline?.sessionKey === session.sessionKey && state.timeline.reveal) sendFocus(true);
+    else loadTimeline(session, false);
   }
 
   // ---- The last message is shown expanded (user and assistant bodies always come with the timeline).
   // Opening a Session shows it from where it starts, so what was said last is read from its beginning,
-  // not from its end. While the Agent runs, the view follows its output instead.
+  // not from its end. While the session runs, the view follows its output instead.
   const REVEAL_GAP = 8;
   function lastMessageCard(timeline) {
     for (let i = timeline.items.length - 1; i >= 0; i--) {
@@ -2640,7 +2652,7 @@
   function revealLastMessage(timeline) {
     const box = $('messages'),
       card = lastMessageCard(timeline);
-    if (!card || state.activities.get(timeline.agentId)?.run) followLatest(true);
+    if (!card || state.activities.get(timeline.sessionKey)?.run) followLatest(true);
     else {
       box.scrollTop +=
         card.details.getBoundingClientRect().top - box.getBoundingClientRect().top - REVEAL_GAP;
@@ -2670,9 +2682,9 @@
     renderTimelinePage(message.page, false);
     timeline.ready = true;
     applyLive(message.live);
-    restoreExtensionRequests(message.agentId, {dialogRequests: message.dialogRequests || []});
-    for (const text of state.uncertainSends.get(message.agentId) || [])
-      showUncertainSend(message.agentId, text);
+    restoreExtensionRequests(message.sessionKey, {dialogRequests: message.dialogRequests || []});
+    for (const text of state.uncertainSends.get(message.sessionKey) || [])
+      showUncertainSend(message.sessionKey, text);
     saveTimelineCache();
     if (reveal) revealLastMessage(timeline);
     // A reconnect or branch switch re-renders; a reader scrolled up keeps their place.
@@ -2685,8 +2697,8 @@
     if (!timeline?.ready || !timeline.items.length) return;
     const box = $('messages'),
       snapshot = timeline.snapshots;
-    const page = await requestAgent(
-      timeline.agentId,
+    const page = await requestSession(
+      timeline.sessionKey,
       `/timeline?limit=${limit}&before=${encodeURIComponent(timeline.items[0].id)}`
     );
     // An older page belongs to the snapshot it was asked for.
@@ -2750,21 +2762,21 @@
     for (const item of message.items)
       if (item.kind === 'assistant') timeline.cards.get(item.id).details.open = true;
     // Older calls without a result are no longer the newest: they did not finish.
-    if (calls.length) refreshToolCards(timeline.agentId);
+    if (calls.length) refreshToolCards(timeline.sessionKey);
     saveTimelineCache();
     followLatest();
   }
-  /** Messages of the focused Agent's detail stream, and its events that add to the transcript. */
+  /** Messages of the focused session's detail stream, and its events that add to the transcript. */
   function handleDetail(message) {
     const timeline = state.timeline;
-    if (!timeline || timeline.agentId !== message.agentId || state.selectedKind !== 'agent') return;
+    if (!timeline || timeline.sessionKey !== message.sessionKey || state.selectedKind !== 'session') return;
     if (message.type === 'focus_state') return showSnapshot(message);
     if (message.type === 'focus_error') {
       addCard('加载消息失败', message.error?.message || '', 'error', true);
       return;
     }
     if (!timeline.ready) return; // Older than the snapshot on its way, which includes it.
-    if (message.type === 'agent_event') renderTranscriptEvent(message);
+    if (message.type === 'session_event') renderTranscriptEvent(message);
     else if (message.type === 'delta') appendDelta(message.kind, message.delta);
     else if (message.type === 'items') applyItems(message);
     else if (message.type === 'timeline_reset') refocus();
@@ -2797,7 +2809,7 @@
     return state.streams.get(key);
   }
   // Parsing and sanitizing the complete accumulated Markdown for every tiny
-  // provider delta is O(n²) and can leave the browser minutes behind the agent.
+  // provider delta is O(n²) and can leave the browser minutes behind the session.
   // Paint plain text at most once per animation frame and parse Markdown once
   // when the message finishes.
   function paintStream(card) {
@@ -2813,7 +2825,7 @@
     if (card.renderFrame === null) card.renderFrame = requestAnimationFrame(() => paintStream(card));
   }
   /** The run ended: render the streamed Markdown once while waiting for the recorded items. */
-  function finalizeAgentStreams() {
+  function finalizeSessionStreams() {
     for (const [key, card] of state.streams) {
       if (card.renderFrame !== null) cancelAnimationFrame(card.renderFrame);
       card.renderFrame = null;
@@ -2837,7 +2849,7 @@
     state.liveCards = [];
     state.bashCards.clear();
   }
-  function extensionRequest(agentId, ev, timestamp) {
+  function extensionRequest(sessionKey, ev, timestamp) {
     if ($(`extension-request-${ev.requestId}`)) return;
     $('messages').querySelector('.empty')?.remove();
     const card = addCard(
@@ -2852,7 +2864,7 @@
     controls.id = `extension-request-${ev.requestId}`;
     const send = async value => {
       try {
-        await postAgent(agentId, '/extension-response', {requestId: ev.requestId, value});
+        await postSession(sessionKey, '/extension-response', {requestId: ev.requestId, value});
         controls.replaceChildren(document.createTextNode('已响应'));
       } catch (e) {
         toast(e.message);
@@ -2888,14 +2900,14 @@
     card.body.append(controls);
   }
   /** Steering and follow-up messages Pi has queued for the running turn. */
-  function setAgentQueue(agentId, queue) {
+  function setSessionQueue(sessionKey, queue) {
     const value = {steering: queue?.steering || [], followUp: queue?.followUp || []};
-    if (value.steering.length || value.followUp.length) state.queues.set(agentId, value);
-    else state.queues.delete(agentId);
-    if (state.selectedKind === 'agent' && state.agent?.agentId === agentId) renderQueueBar();
+    if (value.steering.length || value.followUp.length) state.queues.set(sessionKey, value);
+    else state.queues.delete(sessionKey);
+    if (state.selectedKind === 'session' && state.session?.sessionKey === sessionKey) renderQueueBar();
   }
   function renderQueueBar() {
-    const queue = state.agent ? state.queues.get(state.agent.agentId) : null,
+    const queue = state.session ? state.queues.get(state.session.sessionKey) : null,
       bar = $('queueBar');
     if (!queue) {
       bar.hidden = true;
@@ -2924,14 +2936,14 @@
         button.type = 'button';
         button.textContent = `改为 ${target}`;
         button.onclick = async () => {
-          const agentId = state.agent.agentId;
+          const sessionKey = state.session.sessionKey;
           button.disabled = true;
           try {
-            await postAgent(agentId, '/queue/move', {from, index, expected: text});
+            await postSession(sessionKey, '/queue/move', {from, index, expected: text});
           } catch (error) {
             toast(`切换失败：${error.message}`);
             try {
-              setAgentQueue(agentId, await requestAgent(agentId, '/queue'));
+              setSessionQueue(sessionKey, await requestSession(sessionKey, '/queue'));
             } catch {}
           } finally {
             button.disabled = false;
@@ -2956,47 +2968,47 @@
     if (advice.state === 'error') return ['⚠️', advice.error || '跟进判断失败'];
     return ADVICE_OUTCOMES[advice.outcome] || ['❔', advice.outcome];
   }
-  function setAgentAdvice(agentId, advice) {
-    if (advice) state.advice.set(agentId, advice);
-    else if (!state.advice.delete(agentId)) return;
-    renderListItem('agent', agentId);
-    if (state.agent?.agentId === agentId) renderAdviceBar();
+  function setSessionAdvice(sessionKey, advice) {
+    if (advice) state.advice.set(sessionKey, advice);
+    else if (!state.advice.delete(sessionKey)) return;
+    renderListItem('session', sessionKey);
+    if (state.session?.sessionKey === sessionKey) renderAdviceBar();
   }
   // ---- Unseen results: a finished run whose session no device has shown since.
   /**
-   * The Agent's transcript is on screen: selected, its snapshot rendered (not loading, failed or from
+   * The session's transcript is on screen: selected, its snapshot rendered (not loading, failed or from
    * before a reconnect), the page visible, and on a phone its view open.
    */
-  function agentInView(agentId) {
+  function sessionInView(sessionKey) {
     return (
-      state.selectedKind === 'agent' &&
-      state.agent?.agentId === agentId &&
-      state.timeline?.agentId === agentId &&
+      state.selectedKind === 'session' &&
+      state.session?.sessionKey === sessionKey &&
+      state.timeline?.sessionKey === sessionKey &&
       state.timeline.ready &&
       document.visibilityState === 'visible' &&
-      (!isMobile() || state.mobileView === 'agent')
+      (!isMobile() || state.mobileView === 'session')
     );
   }
-  function setUnseen(agentId, result) {
-    if (result) state.unseen.set(agentId, result);
-    else if (!state.unseen.delete(agentId)) return;
-    renderListItem('agent', agentId);
+  function setUnseen(sessionKey, result) {
+    if (result) state.unseen.set(sessionKey, result);
+    else if (!state.unseen.delete(sessionKey)) return;
+    renderListItem('session', sessionKey);
     renderUnseenPanel();
     if (result) markViewedSeen();
   }
-  function markSeen(agentId) {
-    if (!state.unseen.has(agentId)) return;
-    const {backendId, remoteId} = splitResourceKey(agentId),
+  function markSeen(sessionKey) {
+    if (!state.unseen.has(sessionKey)) return;
+    const {backendId, remoteId} = splitResourceKey(sessionKey),
       backend = backendOf(backendId);
     if (backend?.ws?.readyState !== WebSocket.OPEN) return;
     // Which result was seen: one that finishes while this is under way must stay new.
-    const {settledAt} = state.unseen.get(agentId);
-    backend.ws.send(JSON.stringify({type: 'mark_seen', agentId: remoteId, settledAt}));
-    setUnseen(agentId, null);
+    const {settledAt} = state.unseen.get(sessionKey);
+    backend.ws.send(JSON.stringify({type: 'mark_seen', sessionId: remoteId, settledAt}));
+    setUnseen(sessionKey, null);
   }
   function markViewedSeen() {
-    const agentId = state.agent?.agentId;
-    if (agentId && state.unseen.has(agentId) && agentInView(agentId)) markSeen(agentId);
+    const sessionKey = state.session?.sessionKey;
+    if (sessionKey && state.unseen.has(sessionKey) && sessionInView(sessionKey)) markSeen(sessionKey);
   }
   const unseenTime = time => {
     const date = new Date(time),
@@ -3005,36 +3017,36 @@
       ? clock
       : `${date.getMonth() + 1}/${date.getDate()} ${clock}`;
   };
-  /** The 待查看 list above the sessions: every unseen result of a listed Agent, newest first. */
+  /** The 待查看 list above the sessions: every unseen result of a listed session, newest first. */
   function renderUnseenPanel() {
     const panel = $('unseenResults');
     if (!panel) return;
-    const items = state.agents
-      .filter(agent => state.unseen.has(agent.agentId))
-      .filter(agent => !state.backendFilter || agent.backendId === state.backendFilter)
-      .map(agent => ({agent, result: state.unseen.get(agent.agentId)}))
+    const items = state.sessions
+      .filter(session => state.unseen.has(session.sessionKey))
+      .filter(session => !state.backendFilter || session.backendId === state.backendFilter)
+      .map(session => ({session, result: state.unseen.get(session.sessionKey)}))
       .sort((a, b) => b.result.settledAt - a.result.settledAt);
     panel.hidden = !items.length;
     $('unseenCount').textContent = String(items.length);
     $('unseenItems').replaceChildren(
-      ...items.map(({agent, result}) => {
+      ...items.map(({session, result}) => {
         const row = el(
           'div',
           {
             className: `unseen-item unseen-${result.outcome}`,
             title: '打开 Session 查看结果',
-            onclick: () => selectAgent(agent).catch(error => toast(error.message))
+            onclick: () => selectSession(session).catch(error => toast(error.message))
           },
           el(
             'div',
             {className: 'unseen-head'},
             el('span', {textContent: result.outcome === 'error' ? '⚠️' : '✅'}),
-            el('b', {textContent: agentLabel(agent)}),
+            el('b', {textContent: sessionLabel(session)}),
             el('small', {textContent: unseenTime(result.settledAt)})
           ),
           el('div', {className: 'unseen-preview', textContent: result.preview})
         );
-        const actions = unseenActions(agent);
+        const actions = unseenActions(session);
         if (actions.length) row.querySelector('.unseen-head').append(...actions);
         return row;
       })
@@ -3043,14 +3055,14 @@
   /** Extra buttons of an unseen row (the call feature adds one). */
   let unseenActions = () => [];
   function markAllSeen() {
-    for (const agentId of [...state.unseen.keys()])
-      if (!state.backendFilter || splitResourceKey(agentId).backendId === state.backendFilter)
-        markSeen(agentId);
+    for (const sessionKey of [...state.unseen.keys()])
+      if (!state.backendFilter || splitResourceKey(sessionKey).backendId === state.backendFilter)
+        markSeen(sessionKey);
   }
-  async function dismissAdvice(agentId) {
-    setAgentAdvice(agentId, null);
+  async function dismissAdvice(sessionKey) {
+    setSessionAdvice(sessionKey, null);
     try {
-      await requestAgent(agentId, '/follow-up-advice', {method: 'DELETE'});
+      await requestSession(sessionKey, '/follow-up-advice', {method: 'DELETE'});
     } catch (error) {
       console.warn('Unable to dismiss follow-up advice', error);
     }
@@ -3065,14 +3077,14 @@
   }
   function renderAdviceBar() {
     const bar = $('adviceBar'),
-      agent = state.selectedKind === 'agent' ? state.agent : null,
-      advice = agent && state.advice.get(agent.agentId);
+      session = state.selectedKind === 'session' ? state.session : null,
+      advice = session && state.advice.get(session.sessionKey);
     if (!advice) {
       bar.hidden = true;
       bar.replaceChildren();
       return;
     }
-    const agentId = agent.agentId,
+    const sessionKey = session.sessionKey,
       [icon, label] = adviceSummary(advice),
       meta = [];
     if (advice.state === 'ready') {
@@ -3100,7 +3112,7 @@
       actions.append(button('填入', () => useSuggestion(suggestion.text, false)));
       if (sendable) actions.append(button('发送', () => useSuggestion(suggestion.text, true)));
     }
-    actions.append(button('×', () => void dismissAdvice(agentId), '忽略这条建议'));
+    actions.append(button('×', () => void dismissAdvice(sessionKey), '忽略这条建议'));
     head.append(actions);
     const nodes = [head];
     if (suggestion) {
@@ -3119,15 +3131,19 @@
     bar.replaceChildren(...nodes);
     bar.hidden = false;
   }
-  function restoreExtensionRequests(agentId, activity) {
-    if (state.selectedKind !== 'agent' || state.agent?.agentId !== agentId || !activity?.dialogRequests)
+  function restoreExtensionRequests(sessionKey, activity) {
+    if (
+      state.selectedKind !== 'session' ||
+      state.session?.sessionKey !== sessionKey ||
+      !activity?.dialogRequests
+    )
       return;
     const requests = activity.dialogRequests,
       ids = new Set(requests.map(request => `extension-request-${request.requestId}`));
     for (const controls of $('messages').querySelectorAll('.dialog-actions')) {
       if (!ids.has(controls.id)) controls.replaceChildren(document.createTextNode('已结束'));
     }
-    for (const request of requests) extensionRequest(agentId, request);
+    for (const request of requests) extensionRequest(sessionKey, request);
   }
   function stopVoiceAudio() {
     state.voiceAudio.generation++;
@@ -3187,8 +3203,8 @@
   }
   function handleVoiceEvent(message) {
     const ev = message.event || {},
-      selected = state.selectedKind === 'agent' && state.agent?.agentId === message.agentId,
-      key = `voice-${resourceKey(message.backendId, ev.playbackId || message.agentId)}`;
+      selected = state.selectedKind === 'session' && state.session?.sessionKey === message.sessionKey,
+      key = `voice-${resourceKey(message.backendId, ev.playbackId || message.sessionKey)}`;
     if (ev.type === 'voice_start') {
       if (state.voicePlaybackEnabled) void ensureAudioContext().catch(() => {});
       if (selected) {
@@ -3317,7 +3333,7 @@
       return finishSottoStream(voice, true, '实时语音连接中断或处理不过来，录音已停止');
     voice.socket.send(pcm);
   }
-  // Dictation survives switching views and Agents; it ends when the user stops it or nothing new is recognised.
+  // Dictation survives switching views and sessions; it ends when the user stops it or nothing new is recognised.
   const SOTTO_IDLE_MS = 60000;
   function touchSottoIdle(voice) {
     clearTimeout(voice.idleTimer);
@@ -3332,12 +3348,12 @@
     if (!navigator.mediaDevices?.getUserMedia) return toast('当前浏览器不支持麦克风录音');
     const Audio = window.AudioContext || window.webkitAudioContext;
     if (!Audio) return toast('当前浏览器不支持实时音频采集');
-    const agentId = state.agent.agentId,
+    const sessionKey = state.session.sessionKey,
       speechBackend = transcriptionBackend(),
       input = $('input');
     // One owner from permission acquisition through final result. Cancelling invalidates pending awaits.
     const voice = {
-      agentId,
+      sessionKey,
       transcribeBackendId: speechBackend.id,
       input,
       at: input.selectionStart,
@@ -3458,7 +3474,7 @@
     if (agentCalls.micBusy()) return toast('通话中，麦克风由来电使用');
     if ($('voiceInput').disabled) return;
     if (!state.voiceSttEnabled) return toast('服务端未启用语音识别');
-    if (!state.agent) return toast('请先选择 Agent');
+    if (!state.session) return toast('请先选择 Session');
     if (transcriptionBackend()?.statusInfo?.sottoStt?.enabled) return startSottoStream();
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
       return toast('当前浏览器不支持麦克风录音');
@@ -3474,7 +3490,7 @@
         if (event.data.size) state.mediaChunks.push(event.data);
       };
       state.voiceCorrection?.clear();
-      state.mediaAgentId = state.agent.agentId;
+      state.mediaSessionKey = state.session.sessionKey;
       state.mediaBackendId = transcriptionBackend()?.id;
       state.mediaRecorder.onstop = () => void transcribeVoice();
       state.mediaRecorder.start(250);
@@ -3492,7 +3508,7 @@
       state.mediaStream = null;
       state.mediaRecorder = null;
       state.mediaChunks = [];
-      state.mediaAgentId = null;
+      state.mediaSessionKey = null;
       state.mediaBackendId = null;
       $('voiceInput').disabled = false;
       toast(`无法录音：${error.message}`);
@@ -3503,18 +3519,18 @@
     const recorder = state.mediaRecorder,
       mime = recorder?.mimeType || 'audio/webm',
       blob = new Blob(state.mediaChunks, {type: mime}),
-      agentId = state.mediaAgentId,
+      sessionKey = state.mediaSessionKey,
       speechBackendId = state.mediaBackendId;
     state.mediaStream?.getTracks().forEach(track => track.stop());
     state.mediaRecorder = null;
     state.mediaStream = null;
     state.mediaChunks = [];
-    state.mediaAgentId = null;
+    state.mediaSessionKey = null;
     state.mediaBackendId = null;
     $('voiceInput').textContent = '…';
     $('voiceInput').disabled = true;
     $('voiceInput').classList.remove('recording');
-    if (!agentId) {
+    if (!sessionKey) {
       $('voiceInput').textContent = '🎙';
       $('voiceInput').disabled = false;
       return;
@@ -3526,7 +3542,7 @@
       return toast('语音识别 Backend 已断开');
     }
     const pending = {
-      agentId,
+      sessionKey,
       transcribeBackendId: speechBackendId,
       controller: new AbortController()
     };
@@ -3547,12 +3563,12 @@
       if (!response.ok) throw Error(body.error?.message || `HTTP ${response.status}`);
       const text = body.data?.text?.trim();
       if (text) {
-        // The composer is shared, so the text is kept even if another Agent is selected by now.
+        // The composer is shared, so the text is kept even if another session is selected by now.
         const input = $('input'),
           prefix = input.value && !/\s$/.test(input.value) ? ' ' : '',
           at = input.value.length + prefix.length;
         input.value += prefix + text;
-        const owner = {agentId, transcribeBackendId: speechBackendId, input, at};
+        const owner = {sessionKey, transcribeBackendId: speechBackendId, input, at};
         state.voiceCorrection?.begin(owner);
         state.voiceCorrection?.end(owner, text);
         // From the keyboard the next key (e.g. `s` to send) must stay a shortcut, not text.
@@ -3587,7 +3603,8 @@
     }
     try {
       // The voice client cannot select a session: only the input currently shown on this backend is changed.
-      if (state.selectedKind !== 'agent' || !state.agent || state.agent.backendId !== backend.id) return;
+      if (state.selectedKind !== 'session' || !state.session || state.session.backendId !== backend.id)
+        return;
       const input = $('input'),
         prefix = input.value && !/\s$/.test(input.value) ? ' ' : '',
         at = draft.mode === 'replace' ? 0 : input.value.length + prefix.length;
@@ -3600,7 +3617,12 @@
         !state.mediaRecorder &&
         !state.pendingTranscription
       ) {
-        const owner = {agentId: state.agent.agentId, transcribeBackendId: localBackend()?.id, input, at};
+        const owner = {
+          sessionKey: state.session.sessionKey,
+          transcribeBackendId: localBackend()?.id,
+          input,
+          at
+        };
         state.voiceCorrection.begin(owner);
         state.voiceCorrection.end(owner, draft.text);
       }
@@ -3613,7 +3635,7 @@
       toast(`语音输入失败：${error.message}`);
     }
   }
-  function handleAgentEvent(message) {
+  function handleSessionEvent(message) {
     if (agentCalls.handleMessage(message)) return;
     if (message.type === 'draft_event') {
       handleDraftEvent(message);
@@ -3631,67 +3653,67 @@
       return;
     }
     if (message.type === 'follow_up_advice') {
-      setAgentAdvice(message.agentId, message.advice || null);
+      setSessionAdvice(message.sessionKey, message.advice || null);
       return;
     }
     if (message.type === 'result_unseen') {
-      setUnseen(message.agentId, message.result || null);
+      setUnseen(message.sessionKey, message.result || null);
       return;
     }
-    if (message.type === 'agent_watches') {
-      setAgentWatches(message.agentId, message.watches || []);
+    if (message.type === 'session_watches') {
+      setSessionWatches(message.sessionKey, message.watches || []);
       return;
     }
     if (message.type === 'schedule_event') {
       handleScheduleEvent(message.event, message.backendId);
       return;
     }
-    if (message.type === 'agent_state') {
+    if (message.type === 'session_state') {
       // subscribe_all resends every current advice, watch list and unseen result right after the states.
-      setAgentAdvice(message.agentId, null);
-      setAgentWatches(message.agentId, []);
-      setUnseen(message.agentId, null);
-      sessionKeyboard.updateAgent({...message.state, agentId: message.agentId});
-      setAgentStatus(message.agentId, message.state.status);
+      setSessionAdvice(message.sessionKey, null);
+      setSessionWatches(message.sessionKey, []);
+      setUnseen(message.sessionKey, null);
+      sessionKeyboard.updateSession({...message.state, sessionKey: message.sessionKey});
+      setSessionStatus(message.sessionKey, message.state.status);
       // The switch may have changed on another device while this socket was disconnected.
-      setAgentCrossAgent(message.agentId, message.state.crossAgent === true);
-      setAgentQueue(message.agentId, message.state.activity?.queue);
-      setAgentActivity(message.agentId, message.state.activity);
-      restoreExtensionRequests(message.agentId, message.state.activity);
+      setSessionCrossAgent(message.sessionKey, message.state.crossAgent === true);
+      setSessionQueue(message.sessionKey, message.state.activity?.queue);
+      setSessionActivity(message.sessionKey, message.state.activity);
+      restoreExtensionRequests(message.sessionKey, message.state.activity);
       return;
     }
-    // The focused Agent's detail stream; see handleDetail.
+    // The focused session's detail stream; see handleDetail.
     if (
       ['focus_state', 'focus_error', 'delta', 'items', 'timeline_reset', 'tool_output'].includes(message.type)
     ) {
       handleDetail(message);
       return;
     }
-    if (message.type !== 'agent_event') return;
+    if (message.type !== 'session_event') return;
     const ev = message.event || {},
-      selected = state.selectedKind === 'agent' && state.agent?.agentId === message.agentId;
-    let eventAgent = state.agents.find(x => x.agentId === message.agentId);
-    // Only the start of a run moves an Agent up the list, as on the server (never back, e.g. on replay).
+      selected = state.selectedKind === 'session' && state.session?.sessionKey === message.sessionKey;
+    let eventSession = state.sessions.find(x => x.sessionKey === message.sessionKey);
+    // Only the start of a run moves a session up the list, as on the server (never back, e.g. on replay).
     if (
-      eventAgent &&
+      eventSession &&
       ev.type === 'agent_start' &&
-      Number(message.timestamp) > recentTime(eventAgent.lastActiveAt, eventAgent.createdAt)
+      Number(message.timestamp) > recentTime(eventSession.lastActiveAt, eventSession.createdAt)
     ) {
-      eventAgent.lastActiveAt = new Date(Number(message.timestamp)).toISOString();
-      renderAgentList();
+      eventSession.lastActiveAt = new Date(Number(message.timestamp)).toISOString();
+      renderSessionList();
     }
     // Every event carries the authoritative status, including dialog waits.
-    if (message.status) eventAgent = setAgentStatus(message.agentId, message.status) || eventAgent;
+    if (message.status) eventSession = setSessionStatus(message.sessionKey, message.status) || eventSession;
     if (ev.type === 'queue_update') {
-      setAgentQueue(message.agentId, ev);
+      setSessionQueue(message.sessionKey, ev);
       return;
     }
     if (ev.type === 'activity_changed') {
-      setAgentActivity(message.agentId, ev.activity);
+      setSessionActivity(message.sessionKey, ev.activity);
       return;
     }
     if (ev.type === 'cross_agent_changed') {
-      setAgentCrossAgent(message.agentId, ev.enabled === true);
+      setSessionCrossAgent(message.sessionKey, ev.enabled === true);
       return;
     }
     if (ev.type === 'safe_pause') {
@@ -3699,34 +3721,34 @@
       else if (selected && ev.state === 'finished') toast('运行已结束，未到达暂停点');
       return;
     }
-    if (ev.type === 'agent_unloaded') {
-      setAgentStatus(message.agentId, 'unloaded');
-      setAgentQueue(message.agentId, null);
-      setAgentActivity(message.agentId, null);
-      restoreExtensionRequests(message.agentId, {dialogRequests: []});
+    if (ev.type === 'session_unloaded') {
+      setSessionStatus(message.sessionKey, 'unloaded');
+      setSessionQueue(message.sessionKey, null);
+      setSessionActivity(message.sessionKey, null);
+      restoreExtensionRequests(message.sessionKey, {dialogRequests: []});
       return;
     }
     if (ev.type === 'agent_end') {
       if (!ev.willRetry) {
-        if (selected) finalizeAgentStreams();
+        if (selected) finalizeSessionStreams();
         notifyComplete(
-          eventAgent || {agentId: message.agentId},
+          eventSession || {sessionKey: message.sessionKey},
           Math.floor(Number(message.timestamp) / 1000)
         );
-        if (eventAgent) void loadAgentContexts([eventAgent]);
+        if (eventSession) void loadSessionContexts([eventSession]);
       }
     } else if (ev.type === 'agent_settled') {
-      if (eventAgent) void loadAgentContexts([eventAgent]);
+      if (eventSession) void loadSessionContexts([eventSession]);
     } else if (ev.type === 'session_info_changed') {
-      if (eventAgent) eventAgent.sessionName = ev.name || undefined;
-      if (selected) state.agent.sessionName = ev.name || undefined;
-      if (String(state.sessionFilter || '').trim()) renderAgentList();
-      else renderListItem('agent', message.agentId);
-      if (selected) updateAgentHeader();
+      if (eventSession) eventSession.sessionName = ev.name || undefined;
+      if (selected) state.session.sessionName = ev.name || undefined;
+      if (String(state.sessionFilter || '').trim()) renderSessionList();
+      else renderListItem('session', message.sessionKey);
+      if (selected) updateSessionHeader();
     }
     if (selected) handleDetail(message);
   }
-  /** The part of an Agent event shown in the transcript of the Agent being viewed. */
+  /** The part of a session event shown in the transcript of the session being viewed. */
   function renderTranscriptEvent(message) {
     const ev = message.event || {};
     if (ev.type === 'agent_start') $('messages').querySelector('.empty')?.remove();
@@ -3752,7 +3774,7 @@
         false,
         message.timestamp
       );
-    else if (ev.type === 'extension_ui_request') extensionRequest(message.agentId, ev, message.timestamp);
+    else if (ev.type === 'extension_ui_request') extensionRequest(message.sessionKey, ev, message.timestamp);
     else if (ev.type === 'extension_ui_response')
       $(`extension-request-${ev.requestId}`)?.replaceChildren(document.createTextNode('已结束'));
     else if (ev.type === 'extension_ui_notify')
@@ -3764,8 +3786,8 @@
       ev.content ? state.widgets.set(ev.key, ev.content) : state.widgets.delete(ev.key);
       renderWidgets();
     } else if (ev.type === 'extension_ui_title') {
-      state.agent.sessionName = ev.title;
-      updateAgentHeader();
+      state.session.sessionName = ev.title;
+      updateSessionHeader();
     } else if (ev.type === 'extension_ui_working_message') {
       ev.message ? state.extensionStatus.set('working', ev.message) : state.extensionStatus.delete('working');
       renderExtensionStatus();
@@ -3800,18 +3822,18 @@
   }
 
   /**
-   * Tell each backend which of its Agents this page views, so only that one streams details.
-   * `force` resends it for the viewed Agent, which answers with a fresh focus_state. Returns whether
-   * the viewed Agent's backend was told.
+   * Tell each backend which of its sessions this page views, so only that one streams details.
+   * `force` resends it for the viewed session, which answers with a fresh focus_state. Returns whether
+   * the viewed session's backend was told.
    */
   function sendFocus(force = false) {
-    const agent = state.selectedKind === 'agent' ? state.agent : null;
+    const session = state.selectedKind === 'session' ? state.session : null;
     let sent = false;
     for (const backend of connectedBackends()) {
-      const target = agent?.backendId === backend.id ? agent.remoteId : null;
+      const target = session?.backendId === backend.id ? session.remoteId : null;
       if (backend.ws?.readyState !== WebSocket.OPEN) continue;
       if (backend.focused !== target || (force && target)) {
-        backend.ws.send(JSON.stringify({type: 'focus', agentId: target}));
+        backend.ws.send(JSON.stringify({type: 'focus', sessionId: target}));
         backend.focused = target;
       }
       if (target) sent = true;
@@ -3819,7 +3841,7 @@
     return sent;
   }
   function sendFocused(message) {
-    const backend = backendOf(state.agent?.backendId);
+    const backend = backendOf(state.session?.backendId);
     if (backend?.ws?.readyState === WebSocket.OPEN) backend.ws.send(JSON.stringify(message));
   }
   function connectSocket(backend) {
@@ -3843,17 +3865,18 @@
       ws.send(JSON.stringify({type: 'subscribe_drafts'}));
       // Nothing is replayed: refocus and reload what may have changed while disconnected.
       backend.focused = undefined;
-      if (state.selectedKind === 'agent' && state.agent?.backendId === backend.id)
-        reconnectTimeline(state.agent);
+      if (state.selectedKind === 'session' && state.session?.backendId === backend.id)
+        reconnectTimeline(state.session);
       else sendFocus();
     };
     ws.onmessage = event => {
       if (ws !== backend.ws) return;
       try {
         const message = JSON.parse(event.data);
-        if (typeof message.agentId === 'string') message.agentId = resourceKey(backend.id, message.agentId);
+        if (typeof message.sessionId === 'string')
+          message.sessionKey = resourceKey(backend.id, message.sessionId);
         message.backendId = backend.id;
-        handleAgentEvent(message);
+        handleSessionEvent(message);
       } catch (error) {
         console.error(error);
       }
@@ -3898,10 +3921,10 @@
     button.title =
       Notification.permission === 'denied'
         ? '通知权限已被浏览器阻止，点击查看处理方式'
-        : '启用所有 Agent 的完成通知';
+        : '启用所有 Session 的完成通知';
     status.textContent =
       Notification.permission === 'granted'
-        ? 'Agent 完成后会显示浏览器系统通知。'
+        ? 'Session 完成后会显示浏览器系统通知。'
         : Notification.permission === 'denied'
           ? '通知权限已被浏览器阻止。'
           : '尚未授予浏览器通知权限。';
@@ -3916,7 +3939,7 @@
       updateNotificationButton();
       toast(
         permission === 'granted'
-          ? '已启用所有 Agent 的完成通知'
+          ? '已启用所有 Session 的完成通知'
           : '未获得通知权限，请在浏览器的网站权限中开启'
       );
     } catch (error) {
@@ -3924,14 +3947,14 @@
       toast(`无法请求通知权限：${error?.message || '请检查浏览器的网站权限'}`);
     }
   }
-  function notifyComplete(agent, timestamp) {
+  function notifyComplete(session, timestamp) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     const occurredAt = Number(timestamp) || Math.floor(Date.now() / 1000);
     try {
-      new Notification('Agent 完成', {
-        body: `${agentLabel(agent)} 已转为空闲\n本地时间：${new Date(occurredAt * 1000).toLocaleString()}\nUnix 时间戳：${occurredAt}`,
+      new Notification('Session 完成', {
+        body: `${sessionLabel(session)} 已转为空闲\n本地时间：${new Date(occurredAt * 1000).toLocaleString()}\nUnix 时间戳：${occurredAt}`,
         timestamp: occurredAt * 1000,
-        tag: `remote-pi-${agent.agentId}`
+        tag: `remote-pi-${session.sessionKey}`
       });
     } catch (error) {
       console.error('Unable to show notification', error);
@@ -3987,7 +4010,7 @@
       : !ownsForm
         ? '正在读取主 Backend 的邮件通知设置…'
         : available
-          ? `MailDispatch 已在「${backend.name}」配置。设置对该 Backend 的所有 Agent 和客户端生效。`
+          ? `MailDispatch 已在「${backend.name}」配置。设置对该 Backend 的所有 Session 和客户端生效。`
           : `Backend「${backend.name}」未配置 MailDispatch endpoint、API key 和通知邮箱。`;
   }
 
@@ -4116,7 +4139,7 @@
       $('saveVoiceInput').disabled = false;
     }
   }
-  /** Follow-up settings belong to a backend: the selected Agent's, otherwise the primary one. */
+  /** Follow-up settings belong to a backend: the selected session's, otherwise the primary one. */
   function followUpConfigBackend() {
     const selected = backendOf(libraryBackendId());
     return selected?.status === 'connected' ? selected : primaryBackend();
@@ -4143,7 +4166,7 @@
       state.followUpBackendId = backend.id;
       fillFollowUpForm(data.settings);
       $('saveFollowUp').disabled = false;
-      $('followUpStatus').textContent = `设置保存在 Backend「${backend.name}」，对它的所有 Agent 生效${
+      $('followUpStatus').textContent = `设置保存在 Backend「${backend.name}」，对它的所有 Session 生效${
         data.apiKeyConfigured ? '；已通过 --follow-up-api-key-env 配置 API key' : ''
       }。`;
     } catch (error) {
@@ -4220,7 +4243,7 @@
       $('callsThinking').value = settings.thinkingLevel || 'off';
       state.callBackendId = backend.id;
       $('saveCalls').disabled = false;
-      $('callsStatus').textContent = `设置保存在 Backend「${backend.name}」，对它的所有 Agent 生效${
+      $('callsStatus').textContent = `设置保存在 Backend「${backend.name}」，对它的所有 Session 生效${
         capabilities.error ? `；读取模型列表失败：${capabilities.error.message}` : ''
       }。`;
     } catch (error) {
@@ -4363,61 +4386,61 @@
     body.append(l);
     return input;
   };
-  let agentContextTarget = null;
+  let sessionContextTarget = null;
   function showItemContextMenu(event, kind, item) {
     event.preventDefault();
     event.stopPropagation();
-    agentContextTarget = {kind, item};
-    const archive = $('menuArchiveAgent'),
+    sessionContextTarget = {kind, item};
+    const archive = $('menuArchiveSession'),
       active =
-        kind === 'agent' && ['starting', 'streaming', 'waiting_for_user', 'stopping'].includes(item.status),
-      binding = kind === 'agent' && sessionKeyboard.getBinding(item.agentId);
-    $('menuForkAgent').hidden = kind !== 'agent';
-    $('menuForkLatest').hidden = kind !== 'agent';
-    $('menuCallAgent').hidden = kind !== 'agent';
-    const noDirectory = kind === 'agent' && !item.workspaceId;
-    $('menuCrossAgent').hidden = kind !== 'agent';
+        kind === 'session' && ['starting', 'streaming', 'waiting_for_user', 'stopping'].includes(item.status),
+      binding = kind === 'session' && sessionKeyboard.getBinding(item.sessionKey);
+    $('menuForkSession').hidden = kind !== 'session';
+    $('menuForkLatest').hidden = kind !== 'session';
+    $('menuCallAgent').hidden = kind !== 'session';
+    const noDirectory = kind === 'session' && !item.workspaceId;
+    $('menuCrossAgent').hidden = kind !== 'session';
     $('menuCrossAgent').textContent = item.crossAgent ? '关闭跨 Agent 通信' : '开启跨 Agent 通信';
-    $('menuNewAgentHere').hidden = noDirectory;
+    $('menuNewSessionHere').hidden = noDirectory;
     $('menuNewTerminalHere').hidden = noDirectory;
-    archive.hidden = kind !== 'agent';
+    archive.hidden = kind !== 'session';
     archive.disabled = active;
-    archive.title = active ? 'Agent 执行期间不能 Archive' : '';
-    $('menuBindKeyboard').hidden = kind !== 'agent' || !!binding;
+    archive.title = active ? 'Session 运行期间不能 Archive' : '';
+    $('menuBindKeyboard').hidden = kind !== 'session' || !!binding;
     $('menuBindKeyboard').disabled = !binding && sessionKeyboard.getBindings().length >= 6;
     $('menuBindKeyboard').title = $('menuBindKeyboard').disabled ? '六个按键均已绑定' : '';
-    $('menuKeyboardColor').hidden = kind !== 'agent' || !binding;
-    $('menuUnbindKeyboard').hidden = kind !== 'agent' || !binding;
+    $('menuKeyboardColor').hidden = kind !== 'session' || !binding;
+    $('menuUnbindKeyboard').hidden = kind !== 'session' || !binding;
     $('menuCloseTerminal').hidden = kind !== 'terminal';
-    const menu = $('agentContextMenu'),
+    const menu = $('sessionContextMenu'),
       margin = 8;
     menu.hidden = false;
     menu.style.left = `${Math.max(margin, Math.min(event.clientX, innerWidth - menu.offsetWidth - margin))}px`;
     menu.style.top = `${Math.max(margin, Math.min(event.clientY, innerHeight - menu.offsetHeight - margin))}px`;
   }
-  async function bindKeyboard({agentId, slot} = {}) {
+  async function bindKeyboard({sessionKey, slot} = {}) {
     const free = sessionKeyboard.getFreeSlots();
-    const agents = state.agents.filter(agent => !sessionKeyboard.getBinding(agent.agentId));
+    const sessions = state.sessions.filter(session => !sessionKeyboard.getBinding(session.sessionKey));
     if (!free.length) return toast('六个键盘按键均已绑定');
-    if (!agents.length) return toast('没有可绑定的 Session');
+    if (!sessions.length) return toast('没有可绑定的 Session');
     const result = await modal(
       '绑定键盘按键',
       body => {
-        const sessionLabel = document.createElement('label');
-        sessionLabel.textContent = 'Session';
-        const sessions = document.createElement('select');
-        for (const agent of agents) {
+        const sessionField = document.createElement('label');
+        sessionField.textContent = 'Session';
+        const sessionSelect = document.createElement('select');
+        for (const session of sessions) {
           const option = document.createElement('option');
-          option.value = agent.agentId;
+          option.value = session.sessionKey;
           option.textContent =
             connectedBackends().length > 1
-              ? `${agent.backendName} · ${agentLabel(agent)}`
-              : agentLabel(agent);
-          option.selected = agent.agentId === agentId;
-          sessions.append(option);
+              ? `${session.backendName} · ${sessionLabel(session)}`
+              : sessionLabel(session);
+          option.selected = session.sessionKey === sessionKey;
+          sessionSelect.append(option);
         }
-        sessionLabel.append(sessions);
-        body.append(sessionLabel);
+        sessionField.append(sessionSelect);
+        body.append(sessionField);
         const slotLabel = document.createElement('label');
         slotLabel.textContent = '按键';
         const keys = document.createElement('select');
@@ -4431,17 +4454,17 @@
         slotLabel.append(keys);
         body.append(slotLabel);
         const color = field(body, '灯光颜色', sessionKeyboard.nextColor(), 'color');
-        return () => ({agentId: sessions.value, slot: Number(keys.value), color: color.value});
+        return () => ({sessionKey: sessionSelect.value, slot: Number(keys.value), color: color.value});
       },
       '绑定',
       {focusOk: true}
     );
     if (!result) return;
-    sessionKeyboard.bind(result.agentId, result.slot, result.color);
+    sessionKeyboard.bind(result.sessionKey, result.slot, result.color);
     toast(`已绑定到按键 ${result.slot + 1}`);
   }
-  async function changeKeyboardColor(agent) {
-    const binding = sessionKeyboard.getBinding(agent.agentId);
+  async function changeKeyboardColor(session) {
+    const binding = sessionKeyboard.getBinding(session.sessionKey);
     if (!binding) return;
     const color = await modal(
       '更换按键颜色',
@@ -4453,20 +4476,20 @@
       {focusOk: true}
     );
     if (color) {
-      sessionKeyboard.setColor(agent.agentId, color);
+      sessionKeyboard.setColor(session.sessionKey, color);
       toast(`按键 ${binding.slot + 1} 颜色已更新`);
     }
   }
-  function setAgentWatches(agentId, watches) {
-    if (Array.isArray(watches) && watches.length) state.watches.set(agentId, watches);
-    else state.watches.delete(agentId);
-    if (state.selectedKind === 'agent' && state.agent?.agentId === agentId) renderWatchBar();
+  function setSessionWatches(sessionKey, watches) {
+    if (Array.isArray(watches) && watches.length) state.watches.set(sessionKey, watches);
+    else state.watches.delete(sessionKey);
+    if (state.selectedKind === 'session' && state.session?.sessionKey === sessionKey) renderWatchBar();
   }
   function renderWatchBar() {
     const bar = $('watchBar');
     if (!bar) return;
-    const agent = state.selectedKind === 'agent' ? state.agent : null;
-    const watches = agent ? state.watches.get(agent.agentId) || [] : [];
+    const session = state.selectedKind === 'session' ? state.session : null;
+    const watches = session ? state.watches.get(session.sessionKey) || [] : [];
     if (!watches.length) {
       bar.replaceChildren();
       bar.hidden = true;
@@ -4474,8 +4497,8 @@
     }
     const label = el('span', {textContent: `等待完成通知（${watches.length}）：`});
     const chips = watches.map(watch => {
-      const targetKey = resourceKey(agent.backendId, watch.targetId);
-      const target = state.agents.find(item => item.agentId === targetKey);
+      const targetKey = resourceKey(session.backendId, watch.targetId);
+      const target = state.sessions.find(item => item.sessionKey === targetKey);
       const name = watch.label || target?.sessionName || watch.targetName || watch.targetId.slice(0, 14);
       const statusText = watch.settled
         ? `已结束:${watch.settled.outcome}`
@@ -4488,9 +4511,9 @@
         title: `跳转到 ${watch.targetId}`
       });
       jump.onclick = () => {
-        const current = state.agents.find(item => item.agentId === targetKey);
-        if (current) void selectAgent(current);
-        else toast('目标 Agent 不在当前列表中');
+        const current = state.sessions.find(item => item.sessionKey === targetKey);
+        if (current) void selectSession(current);
+        else toast('目标 Session 不在当前列表中');
       };
       const cancel = el('button', {
         type: 'button',
@@ -4500,10 +4523,10 @@
       });
       cancel.onclick = async () => {
         try {
-          const data = await requestAgent(agent.agentId, `/watches/${encodeURIComponent(watch.id)}`, {
+          const data = await requestSession(session.sessionKey, `/watches/${encodeURIComponent(watch.id)}`, {
             method: 'DELETE'
           });
-          setAgentWatches(agent.agentId, data?.watches || []);
+          setSessionWatches(session.sessionKey, data?.watches || []);
         } catch (error) {
           toast(`取消监听失败：${error.message}`);
         }
@@ -4515,8 +4538,8 @@
     const clearAll = el('button', {type: 'button', textContent: '全部取消'});
     clearAll.onclick = async () => {
       try {
-        await requestAgent(agent.agentId, '/watches', {method: 'DELETE'});
-        setAgentWatches(agent.agentId, []);
+        await requestSession(session.sessionKey, '/watches', {method: 'DELETE'});
+        setSessionWatches(session.sessionKey, []);
       } catch (error) {
         toast(`取消监听失败：${error.message}`);
       }
@@ -4532,7 +4555,7 @@
       const filtered = backendOf(state.backendFilter);
       if (filtered?.status === 'connected') return filtered;
     }
-    const active = state.selectedKind === 'terminal' ? state.terminal : state.agent;
+    const active = state.selectedKind === 'terminal' ? state.terminal : state.session;
     if (active) {
       const b = backendOf(active.backendId);
       if (b?.status === 'connected') return b;
@@ -4545,41 +4568,41 @@
   }
 
   /**
-   * Cross-agent communication: the Agent sees the pi2web_* tools. It can change at any time; a running
+   * Cross-agent communication: the session sees the pi2web_* tools. It can change at any time; a running
    * turn gets the tools from its next model request. The list follows the backend's cross_agent_changed,
    * also for a change made here: a late response must not undo a newer change from another device.
    */
-  async function toggleCrossAgent(agent) {
-    const enabled = !agent.crossAgent;
+  async function toggleCrossAgent(session) {
+    const enabled = !session.crossAgent;
     try {
-      await postAgent(agent.agentId, '/cross-agent', {enabled});
+      await postSession(session.sessionKey, '/cross-agent', {enabled});
     } catch (error) {
       return toast(error.message);
     }
-    const running = ['starting', 'streaming', 'waiting_for_user'].includes(agent.status);
+    const running = ['starting', 'streaming', 'waiting_for_user'].includes(session.status);
     toast(
       enabled
         ? `已开启跨 Agent 通信${running ? '，从下一次模型请求起可用' : ''}`
         : '已关闭跨 Agent 通信，它等待中的完成通知已取消'
     );
   }
-  function setAgentCrossAgent(agentId, enabled) {
-    const agent = state.agents.find(item => item.agentId === agentId);
-    if (agent) agent.crossAgent = enabled;
-    if (state.agent?.agentId === agentId) state.agent.crossAgent = enabled;
-    renderListItem('agent', agentId);
+  function setSessionCrossAgent(sessionKey, enabled) {
+    const session = state.sessions.find(item => item.sessionKey === sessionKey);
+    if (session) session.crossAgent = enabled;
+    if (state.session?.sessionKey === sessionKey) state.session.crossAgent = enabled;
+    renderListItem('session', sessionKey);
   }
 
   function handleScheduleEvent(event, backendId) {
     if (!event || event.type !== 'run_finished') return;
     const run = event.run || {};
-    // Transient scheduled Agents are archived right before `run_finished` is emitted; drop any stale
+    // Transient scheduled sessions are archived right before `run_finished` is emitted; drop any stale
     // card from the sidebar immediately instead of leaving an unloaded card that 404s when clicked.
-    if (run.agentId && backendId) {
+    if (run.sessionId && backendId) {
       const backend = backendOf(backendId);
-      const compositeId = resourceKey(backendId, run.agentId);
-      if (backend && backend.agents.some(item => item.agentId === compositeId)) {
-        backend.agents = backend.agents.filter(item => item.agentId !== compositeId);
+      const compositeId = resourceKey(backendId, run.sessionId);
+      if (backend && backend.sessions.some(item => item.sessionKey === compositeId)) {
+        backend.sessions = backend.sessions.filter(item => item.sessionKey !== compositeId);
         syncSessionLists();
       }
     }
@@ -4645,8 +4668,8 @@
 
     const editTaskModal = async (existing = null) => {
       const workspaces = backend.workspaces || [];
-      // Results are pushed only to Agents with cross-agent communication on (the backend checks it too).
-      const recipients = state.agents.filter(a => a.crossAgent && a.backendId === backend.id);
+      // Results are pushed only to sessions with cross-agent communication on (the backend checks it too).
+      const recipients = state.sessions.filter(a => a.crossAgent && a.backendId === backend.id);
       const result = await modal(
         existing ? `编辑定时任务 · ${existing.name}` : '新建定时任务',
         body => {
@@ -4681,20 +4704,22 @@
           const notifyLabel = el('label', {textContent: '完成后通知（超时中止时会强制邮件/页面告警）'});
           const notifyMode = el('select');
           notifyMode.innerHTML =
-            '<option value="none">不主动通知（仅归档到历史目录）</option><option value="mail">发送邮件（需配置 MailDispatch）</option><option value="agent">推送给 Agent（需开启跨 Agent 通信）</option>';
+            '<option value="none">不主动通知（仅归档到历史目录）</option><option value="mail">发送邮件（需配置 MailDispatch）</option><option value="session">推送给 Session（需开启跨 Agent 通信）</option>';
           notifyMode.value = existing?.notifyMode || 'none';
           notifyLabel.append(notifyMode);
           body.append(notifyLabel);
           const recipientLabel = el('label', {textContent: '接收通知的 Agent（已开启跨 Agent 通信的）'});
           const recipientSelect = el('select');
           recipientSelect.innerHTML =
-            '<option value="">请选择 Agent</option>' +
-            recipients.map(a => `<option value="${esc(a.remoteId)}">${esc(agentLabel(a))}</option>`).join('');
-          recipientSelect.value = existing?.notifyAgentId || recipients[0]?.remoteId || '';
+            '<option value="">请选择 Session</option>' +
+            recipients
+              .map(a => `<option value="${esc(a.remoteId)}">${esc(sessionLabel(a))}</option>`)
+              .join('');
+          recipientSelect.value = existing?.notifySessionId || recipients[0]?.remoteId || '';
           recipientLabel.append(recipientSelect);
           body.append(recipientLabel);
           const syncRecipientVisibility = () => {
-            recipientLabel.hidden = notifyMode.value !== 'agent';
+            recipientLabel.hidden = notifyMode.value !== 'session';
           };
           notifyMode.onchange = syncRecipientVisibility;
           syncRecipientVisibility();
@@ -4720,7 +4745,7 @@
               relativeCwd: wsSelect.value ? relCwd.value.trim() || '.' : '',
               timeoutSeconds: Number.isFinite(parsedTimeout) && parsedTimeout >= 0 ? parsedTimeout : 1800,
               notifyMode: notifyMode.value,
-              notifyAgentId: notifyMode.value === 'agent' ? recipientSelect.value || '' : '',
+              notifySessionId: notifyMode.value === 'session' ? recipientSelect.value || '' : '',
               prompt: promptArea.value.trim(),
               enabled: enabled.checked
             };
@@ -4867,7 +4892,7 @@
                 })
               );
               row.append(info);
-              if (run.sessionFile || run.agentId) {
+              if (run.sessionFile || run.sessionId) {
                 const openBtn = el('button', {type: 'button', textContent: '打开会话'});
                 openBtn.onclick = async () => {
                   try {
@@ -4875,10 +4900,10 @@
                       backend.id,
                       `/api/v1/schedule-runs/${encodeURIComponent(run.id)}/open`
                     );
-                    const agent = stampNewItem(backend.id, data.agent);
+                    const session = stampNewItem(backend.id, data.session);
                     $('modal').close('cancel');
-                    await refreshAgents();
-                    await selectAgent(agent);
+                    await refreshSessions();
+                    await selectSession(session);
                   } catch (error) {
                     toast(`打开失败：${error.message}`);
                   }
@@ -4911,7 +4936,7 @@
     await showListModal();
   }
 
-  async function createAgent({workspace = state.workspace, cwd = state.treePath || '.'} = {}) {
+  async function createSession({workspace = state.workspace, cwd = state.treePath || '.'} = {}) {
     if (!workspace) return toast('请先选择 Workspace');
     const preferenceKey = `rpLastTemplate:${workspace.backendId}`;
     let templates = [],
@@ -4924,14 +4949,14 @@
           .catch(() => []),
         requestBackend(
           workspace.backendId,
-          `/api/v1/agents/models?workspaceId=${encodeURIComponent(workspace.id)}&relativeCwd=${encodeURIComponent(cwd)}`
+          `/api/v1/models?workspaceId=${encodeURIComponent(workspace.id)}&relativeCwd=${encodeURIComponent(cwd)}`
         ).catch(() => null)
       ]);
     } catch (error) {
       return toast(error.message);
     }
     const result = await modal(
-      '新建 Agent',
+      '新建 Session',
       body => {
         const c = field(body, '工作路径', cwd);
         const modelLabel = document.createElement('label');
@@ -4980,7 +5005,7 @@
           try {
             const catalog = await requestBackend(
               workspace.backendId,
-              `/api/v1/agents/models?workspaceId=${encodeURIComponent(workspace.id)}&relativeCwd=${encodeURIComponent(c.value.trim() || '.')}`
+              `/api/v1/models?workspaceId=${encodeURIComponent(workspace.id)}&relativeCwd=${encodeURIComponent(c.value.trim() || '.')}`
             );
             if (request === modelRequest) {
               modelCatalog = catalog;
@@ -5037,7 +5062,7 @@
     );
     if (!result) return;
     try {
-      const created = await postBackend(workspace.backendId, '/api/v1/agents', {
+      const created = await postBackend(workspace.backendId, '/api/v1/sessions', {
         workspaceId: workspace.id,
         relativeCwd: result.cwd,
         templateId: result.templateId,
@@ -5045,10 +5070,10 @@
         ...(result.model ? {model: {provider: result.model[0], modelId: result.model[1]}} : {})
       });
       localStorage.setItem(preferenceKey, result.templateId || '');
-      const agent = stampNewItem(workspace.backendId, created);
-      const binding = autoBindNewSession(agent);
-      await refreshAgents();
-      await selectAgent(agent);
+      const session = stampNewItem(workspace.backendId, created);
+      const binding = autoBindNewSession(session);
+      await refreshSessions();
+      await selectSession(session);
       if (binding) toast(`新 Session 已自动绑定到按键 ${binding.slot + 1}`);
     } catch (error) {
       toast(error.message);
@@ -5064,9 +5089,9 @@
     }
     return {workspace, cwd: relativeTo(clean(item.cwd), clean(workspace.rootPath))};
   }
-  function createAgentBeside(item) {
+  function createSessionBeside(item) {
     const location = resolveItemLocation(item);
-    return location ? createAgent(location) : undefined;
+    return location ? createSession(location) : undefined;
   }
   function openTerminalBeside(item) {
     const location = resolveItemLocation(item);
@@ -5079,7 +5104,7 @@
     return [...(catalog.builtIn || []).filter(item => !customIds.has(item.id)), ...custom];
   }
   const templateModeText = mode => (mode === 'replace' ? '替换 Pi 基础 Prompt' : '追加到 Pi Prompt 之后');
-  /** Template picker for the create-Agent dialog. The choice is copied onto the Agent and cannot change later. */
+  /** Template picker for the create-session dialog. The choice is copied onto the session and cannot change later. */
   function templateSelect(body, templates) {
     const label = document.createElement('label');
     label.textContent = 'System Prompt 模板';
@@ -5095,7 +5120,7 @@
     const hint = document.createElement('small');
     hint.className = 'muted';
     hint.textContent =
-      '创建后不可更改；Fork 出的 Agent 沿用同一模板。模板内容在创建时复制，之后修改模板文件不影响已有 Agent。';
+      '创建后不可更改；Fork 出的 Session 沿用同一模板。模板内容在创建时复制，之后修改模板文件不影响已有 Session。';
     label.append(select, hint);
     body.append(label);
     return select;
@@ -5114,7 +5139,7 @@
     if (typeof info.systemPrompt === 'string') parts.push(`${info.systemPrompt.length} 字符`);
     return parts.join(' · ');
   }
-  /** Collapsible, on-demand preview of the system prompt an Agent would start with. */
+  /** Collapsible, on-demand preview of the system prompt a session would start with. */
   function promptPreviewBox(body, target, title = '预览 System Prompt') {
     const box = document.createElement('details');
     box.className = 'prompt-preview';
@@ -5162,16 +5187,16 @@
       }
     };
   }
-  async function showAgentSystemPrompt() {
-    if (!state.agent) return toast('请选择 Agent');
-    const info = await requestAgent(state.agent.agentId, '/system-prompt');
+  async function showSessionSystemPrompt() {
+    if (!state.session) return toast('请选择 Session');
+    const info = await requestSession(state.session.sessionKey, '/system-prompt');
     await modal(
-      'Agent System Prompt',
+      'Session System Prompt',
       body => {
         const head = document.createElement('p');
         head.textContent = info.template
-          ? `模板：${info.template.name || info.template.id}（${templateModeText(info.template.mode)}）。模板在创建 Agent 时选定并固定，不能更改。`
-          : '未使用模板：Pi 默认 System Prompt（含 ~/.pi/agent 与受信任项目 .pi 下的 SYSTEM.md / APPEND_SYSTEM.md）。模板只能在创建 Agent 时选择。';
+          ? `模板：${info.template.name || info.template.id}（${templateModeText(info.template.mode)}）。模板在创建 Session 时选定并固定，不能更改。`
+          : '未使用模板：Pi 默认 System Prompt（含 ~/.pi/agent 与受信任项目 .pi 下的 SYSTEM.md / APPEND_SYSTEM.md）。模板只能在创建 Session 时选择。';
         const meta = document.createElement('small');
         meta.className = 'muted';
         meta.textContent = promptSourcesText(info);
@@ -5195,33 +5220,33 @@
       '关闭'
     );
   }
-  async function switchAgentPrompt() {
-    const agent = state.agent;
-    if (!agent) return toast('请先选择 Agent');
-    const [session, catalog] = await Promise.all([
-      requestAgent(agent.agentId, '/session'),
-      requestBackend(agent.backendId, '/api/v1/agent-templates?includeBuiltIn=true')
+  async function switchSessionPrompt() {
+    const session = state.session;
+    if (!session) return toast('请先选择 Session');
+    const [tree, catalog] = await Promise.all([
+      requestSession(session.sessionKey, '/tree'),
+      requestBackend(session.backendId, '/api/v1/agent-templates?includeBuiltIn=true')
     ]);
-    if (session.entries?.some(entry => entry.type === 'message'))
+    if (tree.entries?.some(entry => entry.type === 'message'))
       return toast('会话开始后不能切换 System Prompt，请新建会话');
     const available = templateChoices(catalog);
     const choice = await modal(
       '切换 System Prompt（仅首次对话前）',
       body => {
         const picker = templateSelect(body, available);
-        picker.value = agent.template?.id || '';
+        picker.value = session.template?.id || '';
         return () => picker.value;
       },
       '切换'
     );
     if (choice === null) return;
-    await postAgent(agent.agentId, '/system-prompt', {templateId: choice});
-    localStorage.setItem(`rpLastTemplate:${agent.backendId}`, choice);
-    agent.template = available.find(item => item.id === choice) || undefined;
-    await refreshAgents(true);
+    await postSession(session.sessionKey, '/system-prompt', {templateId: choice});
+    localStorage.setItem(`rpLastTemplate:${session.backendId}`, choice);
+    session.template = available.find(item => item.id === choice) || undefined;
+    await refreshSessions(true);
     toast('System Prompt 已切换');
   }
-  /** Manage Pi's global prompt files and the shareable Agent templates of one backend. */
+  /** Manage Pi's global prompt files and the shareable session templates of one backend. */
   async function systemPromptManager() {
     if (!requireConnection()) return;
     const workspaceBackend =
@@ -5273,7 +5298,7 @@
         // Pi's global prompt files ----------------------------------------------------------------
         const fileSection = section(
           'Pi 全局 System Prompt',
-          `位于 ${files.agentDir}，对所有 Pi 会话（包括 Pi CLI）生效；受信任项目的 .pi/SYSTEM.md、.pi/APPEND_SYSTEM.md 优先。留空保存即删除文件（恢复 Pi 内置）。对之后加载的 Agent 生效。`
+          `位于 ${files.agentDir}，对所有 Pi 会话（包括 Pi CLI）生效；受信任项目的 .pi/SYSTEM.md、.pi/APPEND_SYSTEM.md 优先。留空保存即删除文件（恢复 Pi 内置）。对之后加载的 Session 生效。`
         );
         const fileEditor = (kind, title, placeholder) => {
           const area = el('textarea', {className: 'prompt-editor', value: files[kind].content, placeholder});
@@ -5309,10 +5334,10 @@
         };
         fileEditor('system', 'SYSTEM.md（替换 Pi 内置基础 Prompt）', '留空 = 使用 Pi 内置 Prompt');
         fileEditor('append', 'APPEND_SYSTEM.md（追加到基础 Prompt 之后）', '留空 = 不追加');
-        // Shareable Agent templates ---------------------------------------------------------------
+        // Shareable session templates ---------------------------------------------------------------
         const templateSection = section(
           'Agent 模板',
-          `每个模板是 ${catalog.dir} 下的一个 .md 文件（YAML front matter：name、description、mode），可直接复制分享，手动放入的文件会立即出现。新建 Agent 时选择，之后不可更改。`
+          `每个模板是 ${catalog.dir} 下的一个 .md 文件（YAML front matter：name、description、mode），可直接复制分享，手动放入的文件会立即出现。新建 Session 时选择，之后不可更改。`
         );
         const list = el('div', {className: 'template-list'}),
           errors = el('div'),
@@ -5368,7 +5393,7 @@
             edit.onclick = () => openEditor(template);
             const remove = el('button', {type: 'button', textContent: '删除', className: 'danger-action'});
             remove.onclick = async () => {
-              if (!confirm(`删除模板「${template.name}」？已用它创建的 Agent 不受影响。`)) return;
+              if (!confirm(`删除模板「${template.name}」？已用它创建的 Session 不受影响。`)) return;
               try {
                 await send(`/api/v1/agent-templates/${encodeURIComponent(template.id)}`, 'DELETE');
                 if (idInput.disabled && idInput.value === template.id) editor.hidden = true;
@@ -5431,13 +5456,13 @@
       '关闭'
     );
   }
-  async function navigateAgent(entryId) {
-    const agent = state.agent;
-    if (!agent) return;
+  async function navigateSession(entryId) {
+    const session = state.session;
+    if (!session) return;
     cancelVoiceRecording();
-    const result = await postAgent(agent.agentId, '/navigate', {entryId});
-    // Fill the composer while it is this Agent's, not after awaiting: the user may switch meanwhile.
-    const opening = selectAgent(agent);
+    const result = await postSession(session.sessionKey, '/navigate', {entryId});
+    // Fill the composer while it is this session's, not after awaiting: the user may switch meanwhile.
+    const opening = selectSession(session);
     if (result.editorText !== undefined) $('input').value = result.editorText;
     await opening;
     toast(result.editorText !== undefined ? '已回退到该用户输入，可编辑后重新发送' : '已回退到所选输出');
@@ -5455,9 +5480,9 @@
     return total;
   }
   async function showSessionPerformance() {
-    const agent = state.agent;
-    if (!agent) return toast('请选择 Agent');
-    const {runs, legacyTools} = await requestAgent(agent.agentId, '/performance');
+    const session = state.session;
+    if (!session) return toast('请选择 Session');
+    const {runs, legacyTools} = await requestSession(session.sessionKey, '/performance');
     await modal(
       '会话耗时分析',
       body => {
@@ -5549,31 +5574,31 @@
     );
   }
   /** Pi forks only before a user message: the current branch's, newest first. */
-  async function forkPoints(agent) {
-    const messages = await requestAgent(agent.agentId, '/fork-points');
+  async function forkPoints(session) {
+    const messages = await requestSession(session.sessionKey, '/fork-points');
     if (!messages.length) toast('这个 Session 还没有用户消息，无法 Fork');
     return messages;
   }
   /** The new Session holds the conversation before the user message; the message goes back to the input. */
-  async function forkAgent(source, entryId) {
-    const result = await postAgent(source.agentId, '/fork', {entryId});
-    const forked = stampNewItem(source.backendId, result.agent);
+  async function forkSession(source, entryId) {
+    const result = await postSession(source.sessionKey, '/fork', {entryId});
+    const forked = stampNewItem(source.backendId, result.session);
     const binding = autoBindNewSession(forked);
-    await refreshAgents();
+    await refreshSessions();
     // Put the message back as the fork is shown, not after awaiting: the user may switch meanwhile.
-    const opening = selectAgent(forked);
+    const opening = selectSession(forked);
     if (result.selectedText) prependInput(result.selectedText);
     await opening;
     toast(
       `已 Fork 新 Session${result.selectedText ? '，所选消息已放回输入框' : ''}${binding ? `；已自动绑定到按键 ${binding.slot + 1}` : ''}`
     );
   }
-  async function forkLatest(agent) {
-    const [latest] = await forkPoints(agent);
-    if (latest) await forkAgent(agent, latest.entryId);
+  async function forkLatest(session) {
+    const [latest] = await forkPoints(session);
+    if (latest) await forkSession(session, latest.entryId);
   }
-  async function showForkDialog(agent) {
-    const messages = await forkPoints(agent);
+  async function showForkDialog(session) {
+    const messages = await forkPoints(session);
     if (!messages.length) return;
     const entryId = await modal(
       'Fork 新 Session',
@@ -5605,12 +5630,12 @@
       'Fork',
       {focusOk: true}
     );
-    if (entryId) await forkAgent(agent, entryId);
+    if (entryId) await forkSession(session, entryId);
   }
   async function revert() {
-    if (!state.agent) return toast('请选择 Agent');
-    const session = await requestAgent(state.agent.agentId, '/session');
-    const messages = (session.entries || []).filter(
+    if (!state.session) return toast('请选择 Session');
+    const tree = await requestSession(state.session.sessionKey, '/tree');
+    const messages = (tree.entries || []).filter(
       e => e.type === 'message' && ['user', 'assistant'].includes(e.message?.role)
     );
     if (!messages.length) return toast('当前 Session 没有可回退的消息');
@@ -5618,13 +5643,13 @@
     // tree from the block's entry (its message may not be loaded); without a focused block, the newest of
     // the current branch. Undo + Enter takes back that round, or the last one, and puts the message back
     // into the composer. Entries of abandoned branches are newer in the file.
-    const parents = new Map((session.entries || []).map(e => [e.id, e.parentId])),
+    const parents = new Map((tree.entries || []).map(e => [e.id, e.parentId])),
       branch = new Set();
-    for (let id = session.leafId; id && !branch.has(id); id = parents.get(id)) branch.add(id);
+    for (let id = tree.leafId; id && !branch.has(id); id = parents.get(id)) branch.add(id);
     const users = new Map(
       messages.filter(e => e.message.role === 'user' && branch.has(e.id)).map(e => [e.id, e])
     );
-    // A block's item id is its entry's id, or `<entry id>.<part>` for a part of an Agent message.
+    // A block's item id is its entry's id, or `<entry id>.<part>` for a part of an assistant message.
     let round = shortcuts.focusedItemId();
     if (round && !parents.has(round)) round = entryOf(round);
     while (round && branch.has(round) && !users.has(round)) round = parents.get(round);
@@ -5646,7 +5671,7 @@
           const b = document.createElement('button');
           b.type = 'button';
           b.className = e === preselected ? 'choice selected' : 'choice';
-          b.innerHTML = `<b>${role}</b> ${esc(text.slice(0, 160))}<small>${esc(e.id)}${e.id === session.leafId ? ' · 当前' : ''}</small>`;
+          b.innerHTML = `<b>${role}</b> ${esc(text.slice(0, 160))}<small>${esc(e.id)}${e.id === tree.leafId ? ' · 当前' : ''}</small>`;
           b.onclick = () => {
             value = e.id;
             list.querySelectorAll('button').forEach(x => x.classList.remove('selected'));
@@ -5660,11 +5685,11 @@
       '回退',
       {focusOk: true}
     );
-    if (selected) await navigateAgent(selected);
+    if (selected) await navigateSession(selected);
   }
   async function modelControls() {
-    if (!state.agent) return toast('请选择 Agent');
-    const cap = await requestAgent(state.agent.agentId, '/capabilities');
+    if (!state.session) return toast('请选择 Session');
+    const cap = await requestSession(state.session.sessionKey, '/capabilities');
     const result = await modal('模型与 Thinking', body => {
       const ml = document.createElement('label');
       ml.textContent = '模型';
@@ -5694,16 +5719,19 @@
     });
     if (result) {
       if (result.model)
-        await postAgent(state.agent.agentId, '/model', {provider: result.model[0], modelId: result.model[1]});
-      if (result.thinking) await postAgent(state.agent.agentId, '/thinking', {level: result.thinking});
+        await postSession(state.session.sessionKey, '/model', {
+          provider: result.model[0],
+          modelId: result.model[1]
+        });
+      if (result.thinking) await postSession(state.session.sessionKey, '/thinking', {level: result.thinking});
       toast('设置已更新');
     }
   }
 
   /** MCP servers Pi reads from mcp.json. Toggling writes the config; a session picks it up when it loads. */
   async function mcpControls() {
-    if (!state.agent) return toast('请选择 Agent');
-    const agentId = state.agent.agentId;
+    if (!state.session) return toast('请选择 Session');
+    const sessionKey = state.session.sessionKey;
     const render = (overview, list) => {
       list.replaceChildren();
       if (!overview.servers.length) {
@@ -5729,8 +5757,11 @@
         toggle.onclick = async () => {
           toggle.disabled = true;
           try {
-            render(await postAgent(agentId, '/mcp', {name: server.name, enabled: !server.enabled}), list);
-            toast('已保存，重新加载 Agent 后生效');
+            render(
+              await postSession(sessionKey, '/mcp', {name: server.name, enabled: !server.enabled}),
+              list
+            );
+            toast('已保存，重新加载 Session 后生效');
           } catch (error) {
             toast(`修改失败：${error.message}`);
             toggle.disabled = false;
@@ -5752,7 +5783,7 @@
         list.append(note);
       }
     };
-    const overview = await requestAgent(agentId, '/mcp');
+    const overview = await requestSession(sessionKey, '/mcp');
     await modal(
       'MCP 服务器',
       body => {
@@ -5801,7 +5832,7 @@
   state.voiceCorrection = new window.RemotePiVoiceCorrection.VoiceCorrection({
     $,
     getBackend: backendOf,
-    getContext: (agentId, options) => requestAgent(agentId, '/voice-correction-context', options),
+    getContext: (sessionKey, options) => requestSession(sessionKey, '/voice-correction-context', options),
     request: requestBackend,
     toast,
     onWrite: edit => {
@@ -5840,7 +5871,7 @@
     if (state.backendFilter) localStorage.rpBackendFilter = state.backendFilter;
     else localStorage.removeItem('rpBackendFilter');
     renderWorkspaces().catch(() => {});
-    renderAgentList();
+    renderSessionList();
   };
   $('refreshWs').onclick = () => refreshWs().catch(e => toast(e.message));
   $('addWs').onclick = async () => {
@@ -5876,8 +5907,8 @@
   };
   $('sessionFilter').oninput = () => {
     state.sessionFilter = $('sessionFilter').value;
-    state.agentVisibleCount = state.agentPageSize;
-    renderAgentList();
+    state.sessionVisibleCount = state.sessionPageSize;
+    renderSessionList();
   };
   $('sessionFilter').onkeydown = event => {
     if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -5889,16 +5920,16 @@
   $('clearSessionFilter').onclick = () => {
     $('sessionFilter').value = '';
     state.sessionFilter = '';
-    state.agentVisibleCount = state.agentPageSize;
-    renderAgentList();
+    state.sessionVisibleCount = state.sessionPageSize;
+    renderSessionList();
     $('sessionFilter').focus();
   };
-  $('agentPageSize').value = String(state.agentPageSize);
-  $('agentPageSize').onchange = () => {
-    state.agentPageSize = Number($('agentPageSize').value) || 10;
-    state.agentVisibleCount = state.agentPageSize;
-    localStorage.rpAgentPageSize = String(state.agentPageSize);
-    renderAgentList();
+  $('sessionPageSize').value = String(state.sessionPageSize);
+  $('sessionPageSize').onchange = () => {
+    state.sessionPageSize = Number($('sessionPageSize').value) || 10;
+    state.sessionVisibleCount = state.sessionPageSize;
+    localStorage.rpSessionPageSize = String(state.sessionPageSize);
+    renderSessionList();
   };
   // ---- Agent 来电 (web/agent-call.js): this page's side of calls, with speech through the local Sotto.
   const agentCalls = window.RemotePiAgentCalls.createAgentCalls({
@@ -5914,13 +5945,13 @@
       return backend?.statusInfo?.sottoStt?.enabled ? backend : null;
     },
     voice: () => localStorage.rpCallVoice || '',
-    agent: agentId => state.agents.find(agent => agent.agentId === agentId),
-    agentKey: resourceKey,
+    session: sessionKey => state.sessions.find(session => session.sessionKey === sessionKey),
+    keyOf: resourceKey,
     splitKey: splitResourceKey,
-    label: agentLabel,
-    openAgent: agentId => {
-      const agent = state.agents.find(item => item.agentId === agentId);
-      if (agent) selectAgent(agent).catch(error => toast(error.message));
+    label: sessionLabel,
+    openSession: sessionKey => {
+      const session = state.sessions.find(item => item.sessionKey === sessionKey);
+      if (session) selectSession(session).catch(error => toast(error.message));
     },
     stopDictation: () => {
       if (state.voiceStream) finishSottoStream(state.voiceStream, true, '来电接通，语音输入已停止');
@@ -5929,34 +5960,34 @@
     notify(title, body, tag) {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
       try {
-        // Same tag as the Agent's completion notice: it replaces that one instead of alerting twice.
+        // Same tag as the session's completion notice: it replaces that one instead of alerting twice.
         new Notification(title, {body, tag});
       } catch (error) {
         console.error('Unable to show notification', error);
       }
     }
   });
-  unseenActions = agent => [
+  unseenActions = session => [
     el('button', {
       type: 'button',
       textContent: '📞',
       title: '让它来电汇报',
       onclick: event => {
         event.stopPropagation();
-        void agentCalls.request(agent.agentId);
+        void agentCalls.request(session.sessionKey);
       }
     })
   ];
   $('callPill').onclick = () => agentCalls.expand();
   $('menuCallAgent').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent) void agentCalls.request(agent.agentId);
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session) void agentCalls.request(session.sessionKey);
   };
   $('menuCrossAgent').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent) void toggleCrossAgent(agent);
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session) void toggleCrossAgent(session);
   };
   $('markAllSeen').onclick = event => {
     // The button sits in the panel's summary: do not also fold the panel.
@@ -5964,9 +5995,9 @@
     event.stopPropagation();
     markAllSeen();
   };
-  $('loadMoreAgents').onclick = () => {
-    state.agentVisibleCount += state.agentPageSize;
-    renderAgentList();
+  $('loadMoreSessions').onclick = () => {
+    state.sessionVisibleCount += state.sessionPageSize;
+    renderSessionList();
   };
   $('treeRoot').onclick = () => openDirectory('.');
   $('treeUp').onclick = () => openDirectory(parentPath(state.treePath));
@@ -5979,113 +6010,113 @@
   $('filePrev').onclick = () =>
     openFile(state.filePath, Math.max(0, state.fileOffset - state.fileLimit), false);
   $('fileNext').onclick = () => openFile(state.filePath, state.fileOffset + state.fileLimit, false);
-  $('menuStartAgent').onclick = () => startAgent(state.contextTarget.relativePath);
+  $('menuStartSession').onclick = () => startSession(state.contextTarget.relativePath);
   $('menuOpenTerminal').onclick = () => openTerminal(state.contextTarget.relativePath);
   $('menuMention').onclick = () => {
     insertMention(state.contextTarget.relativePath);
     $('contextMenu').hidden = true;
   };
-  $('menuForkAgent').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent) void showForkDialog(agent).catch(error => toast(error.message));
+  $('menuForkSession').onclick = () => {
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session) void showForkDialog(session).catch(error => toast(error.message));
   };
   $('menuForkLatest').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent) void forkLatest(agent).catch(error => toast(error.message));
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session) void forkLatest(session).catch(error => toast(error.message));
   };
-  $('menuNewAgentHere').onclick = () => {
-    const item = agentContextTarget?.item;
-    $('agentContextMenu').hidden = true;
-    if (item) void createAgentBeside(item);
+  $('menuNewSessionHere').onclick = () => {
+    const item = sessionContextTarget?.item;
+    $('sessionContextMenu').hidden = true;
+    if (item) void createSessionBeside(item);
   };
   $('menuNewTerminalHere').onclick = () => {
-    const item = agentContextTarget?.item;
-    $('agentContextMenu').hidden = true;
+    const item = sessionContextTarget?.item;
+    $('sessionContextMenu').hidden = true;
     if (item) void openTerminalBeside(item);
   };
   $('menuBindKeyboard').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent) void bindKeyboard({agentId: agent.agentId}).catch(error => toast(error.message));
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session) void bindKeyboard({sessionKey: session.sessionKey}).catch(error => toast(error.message));
   };
   $('menuKeyboardColor').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent) void changeKeyboardColor(agent).catch(error => toast(error.message));
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session) void changeKeyboardColor(session).catch(error => toast(error.message));
   };
   $('menuUnbindKeyboard').onclick = () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (agent && sessionKeyboard.unbind(agent.agentId)) toast('已取消键盘按键绑定');
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (session && sessionKeyboard.unbind(session.sessionKey)) toast('已取消键盘按键绑定');
   };
   $('menuCloseTerminal').onclick = () => {
-    const terminal = agentContextTarget?.kind === 'terminal' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
+    const terminal = sessionContextTarget?.kind === 'terminal' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
     if (terminal && confirm('关闭这个 Terminal？正在运行的进程会被终止。')) void closeTerminal(terminal);
   };
-  $('menuArchiveAgent').onclick = async () => {
-    const agent = agentContextTarget?.kind === 'agent' ? agentContextTarget.item : null;
-    $('agentContextMenu').hidden = true;
-    if (!agent || !confirm('Archive 这个 Agent？Pi Session 文件不会被修改。')) return;
+  $('menuArchiveSession').onclick = async () => {
+    const session = sessionContextTarget?.kind === 'session' ? sessionContextTarget.item : null;
+    $('sessionContextMenu').hidden = true;
+    if (!session || !confirm('Archive 这个 Session？Pi 会话文件不会被修改。')) return;
     try {
-      await postAgent(agent.agentId, '/archive');
-      sessionKeyboard.unbind(agent.agentId);
-      if (state.agent?.agentId === agent.agentId) clearAgentSelection();
-      await refreshAgents();
-      toast('Agent 已 Archive');
+      await postSession(session.sessionKey, '/archive');
+      sessionKeyboard.unbind(session.sessionKey);
+      if (state.session?.sessionKey === session.sessionKey) clearSessionSelection();
+      await refreshSessions();
+      toast('Session 已 Archive');
     } catch (e) {
       toast(e.message);
     }
   };
   document.addEventListener('click', e => {
     if (!$('contextMenu').contains(e.target)) $('contextMenu').hidden = true;
-    if (!$('agentContextMenu').contains(e.target)) $('agentContextMenu').hidden = true;
+    if (!$('sessionContextMenu').contains(e.target)) $('sessionContextMenu').hidden = true;
   });
   $('openSchedules').onclick = () => void openSchedulesManager();
-  $('newAgent').onclick = () => createAgent();
+  $('newSession').onclick = () => createSession();
   $('newTerminal').onclick = () => openTerminal(state.treePath || '.');
   $('abort').onclick = () => {
-    if (!state.agent) return;
-    const id = state.agent.agentId;
-    Promise.all([postAgent(id, '/abort'), postAgent(id, '/bash-abort')]).catch(e => toast(e.message));
+    if (!state.session) return;
+    const id = state.session.sessionKey;
+    Promise.all([postSession(id, '/abort'), postSession(id, '/bash-abort')]).catch(e => toast(e.message));
   };
   $('safePause').onclick = () => {
-    if (!state.agent) return;
-    const id = state.agent.agentId,
+    if (!state.session) return;
+    const id = state.session.sessionKey,
       pause = state.activities.get(id)?.pauseRequested;
     if (pause?.reached) return;
-    requestAgent(id, '/pause', {method: pause ? 'DELETE' : 'POST'}).catch(e => toast(e.message));
+    requestSession(id, '/pause', {method: pause ? 'DELETE' : 'POST'}).catch(e => toast(e.message));
   };
   $('stop').onclick = async () => {
-    if (state.agent && confirm('停止这个 Agent？之后再次使用时会按需启动。')) {
-      await requestAgent(state.agent.agentId, '', {method: 'DELETE'});
-      setAgentStatus(state.agent.agentId, 'unloaded');
+    if (state.session && confirm('停止这个 Session？之后再次使用时会按需启动。')) {
+      await requestSession(state.session.sessionKey, '', {method: 'DELETE'});
+      setSessionStatus(state.session.sessionKey, 'unloaded');
     }
   };
   $('sessionName').onclick = async () => {
-    if (!state.agent) return;
+    if (!state.session) return;
     const result = await modal('Session 名称', body => {
-      const n = field(body, '名称', state.agent.sessionName || '');
+      const n = field(body, '名称', state.session.sessionName || '');
       return () => n.value.trim();
     });
     if (result) {
-      const s = await postAgent(state.agent.agentId, '/session-name', {name: result});
-      state.agent.sessionName = s.sessionName || result;
-      updateAgentHeader();
-      await refreshAgents();
+      const s = await postSession(state.session.sessionKey, '/name', {name: result});
+      state.session.sessionName = s.sessionName || result;
+      updateSessionHeader();
+      await refreshSessions();
     }
   };
   $('mcp').onclick = () => mcpControls().catch(e => toast(e.message));
-  $('systemPrompt').onclick = () => showAgentSystemPrompt().catch(e => toast(e.message));
-  $('switchPrompt').onclick = () => switchAgentPrompt().catch(e => toast(e.message));
+  $('systemPrompt').onclick = () => showSessionSystemPrompt().catch(e => toast(e.message));
+  $('switchPrompt').onclick = () => switchSessionPrompt().catch(e => toast(e.message));
   $('openSystemPrompts').onclick = () => systemPromptManager().catch(e => toast(e.message));
   $('sessionPerformance').onclick = () => showSessionPerformance().catch(e => toast(e.message));
   $('undo').onclick = () => revert().catch(e => toast(e.message));
   $('controls').onclick = () => modelControls().catch(e => toast(e.message));
   $('compact').onclick = async () => {
-    if (!state.agent) return;
+    if (!state.session) return;
     const instructions = await modal(
       'Compact',
       body => {
@@ -6095,14 +6126,14 @@
       '开始'
     );
     if (instructions !== null) {
-      await postAgent(state.agent.agentId, '/compact', {instructions: instructions || undefined});
+      await postSession(state.session.sessionKey, '/compact', {instructions: instructions || undefined});
       toast('Compact 完成');
     }
   };
   function prependInput(text) {
     $('input').value = text + ($('input').value ? `\n${$('input').value}` : '');
   }
-  function showUncertainSend(agentId, text) {
+  function showUncertainSend(sessionKey, text) {
     const card = addCard(
       '送达状态未知',
       `连接中断，以下消息可能已送达。请先核对会话和队列，不要直接重复发送。\n\n${text}`,
@@ -6113,17 +6144,17 @@
     dismiss.type = 'button';
     dismiss.textContent = '已核对，关闭提示';
     dismiss.onclick = () => {
-      const pending = state.uncertainSends.get(agentId) || [],
+      const pending = state.uncertainSends.get(sessionKey) || [],
         index = pending.indexOf(text);
       if (index >= 0) pending.splice(index, 1);
-      if (!pending.length) state.uncertainSends.delete(agentId);
+      if (!pending.length) state.uncertainSends.delete(sessionKey);
       removeCard(card);
     };
     card.details.append(dismiss);
   }
   $('prompt').onsubmit = async event => {
     event.preventDefault();
-    if (!state.agent) return toast('请先创建或选择 Agent');
+    if (!state.session) return toast('请先创建或选择 Session');
     const text = $('input').value.trim();
     if (!text) return;
     state.voiceCorrection?.clear();
@@ -6133,16 +6164,16 @@
     resetHistoryNav();
     const selectedMode = $('sendMode').value,
       mode =
-        state.agent.status === 'streaming' || state.agent.status === 'waiting_for_user'
+        state.session.status === 'streaming' || state.session.status === 'waiting_for_user'
           ? selectedMode === 'steer'
             ? 'steer'
             : 'follow-up'
           : 'prompt',
-      agentId = state.agent.agentId;
+      sessionKey = state.session.sessionKey;
     $('messages').querySelector('.empty')?.remove();
     // Whoever sends wants to see what comes back.
     followLatest(true);
-    // `!cmd` runs inside the Agent session (output is recorded in the Session); `!!cmd` keeps the output out of the model context.
+    // `!cmd` runs inside the session session (output is recorded in the Session); `!!cmd` keeps the output out of the model context.
     if (text.startsWith('!')) {
       const excludeFromContext = text.startsWith('!!'),
         command = text.slice(excludeFromContext ? 2 : 1).trim();
@@ -6150,7 +6181,7 @@
       state.optimistic.push(addCard(null, text, 'user'));
       $('input').value = '';
       try {
-        await postAgent(agentId, '/bash', {command, excludeFromContext});
+        await postSession(sessionKey, '/bash', {command, excludeFromContext});
       } catch (e) {
         toast(`命令失败：${e.message}`);
       }
@@ -6160,30 +6191,32 @@
     if (mode === 'prompt') state.optimistic.push(addCard(null, text, 'user'));
     $('input').value = '';
     try {
-      const sent = await postAgent(agentId, `/${mode}`, {message: text});
+      const sent = await postSession(sessionKey, `/${mode}`, {message: text});
       if (mode !== 'prompt' && sent?.disposition)
         toast(sent.disposition === 'queued' ? '已排队，等待当前回合' : '已送达当前回合');
     } catch (e) {
       // A lost response (including a gateway timeout) says nothing about whether Pi accepted the
       // input. Keep the text for review, but never turn it back into a sendable draft automatically.
       if (!e.status || e.status === 408 || e.status >= 500) {
-        const pending = state.uncertainSends.get(agentId) || [];
+        const pending = state.uncertainSends.get(sessionKey) || [];
         pending.push(text);
-        state.uncertainSends.set(agentId, pending);
-        if (state.selectedKind === 'agent' && state.agent?.agentId === agentId)
-          showUncertainSend(agentId, text);
+        state.uncertainSends.set(sessionKey, pending);
+        if (state.selectedKind === 'session' && state.session?.sessionKey === sessionKey)
+          showUncertainSend(sessionKey, text);
         else toast('消息送达状态未知；切回该会话后请核对会话和队列');
         return;
       }
-      // The composer is shared: only restore into it while the failed Agent is still selected.
-      if (state.agent?.agentId === agentId) {
+      // The composer is shared: only restore into it while the failed session is still selected.
+      if (state.session?.sessionKey === sessionKey) {
         prependInput(text);
         addCard('发送失败', e.message, 'error', true);
       } else {
-        const pending = state.failedSends.get(agentId);
-        state.failedSends.set(agentId, pending === undefined ? text : `${text}\n${pending}`);
-        const agent = state.agents.find(item => item.agentId === agentId);
-        toast(`发送到「${agent ? agentLabel(agent) : agentId}」失败：${e.message}；切回该会话时会放回输入框`);
+        const pending = state.failedSends.get(sessionKey);
+        state.failedSends.set(sessionKey, pending === undefined ? text : `${text}\n${pending}`);
+        const session = state.sessions.find(item => item.sessionKey === sessionKey);
+        toast(
+          `发送到「${session ? sessionLabel(session) : sessionKey}」失败：${e.message}；切回该会话时会放回输入框`
+        );
       }
     }
   };
@@ -6297,16 +6330,16 @@
   new ResizeObserver(onMessagesResize).observe($('messages'));
   $('jumpToLatest').onclick = () => followLatest(true);
   $('queueClear').onclick = async () => {
-    if (!state.agent) return;
-    const agentId = state.agent.agentId;
+    if (!state.session) return;
+    const sessionKey = state.session.sessionKey;
     try {
       // The server's queue_update event clears the banner; applying an empty queue here would hide a
       // message queued in the meantime.
-      const cleared = await requestAgent(agentId, '/queue', {method: 'DELETE'});
+      const cleared = await requestSession(sessionKey, '/queue', {method: 'DELETE'});
       const restored = [...(cleared.steering || []), ...(cleared.followUp || [])].join('\n');
-      // The composer is shared, so restoring into another Agent's input would send the text there.
-      if (restored && state.agent?.agentId !== agentId)
-        return toast('队列已清空，但已切换 Agent，内容未放回输入框');
+      // The composer is shared, so restoring into another session's input would send the text there.
+      if (restored && state.session?.sessionKey !== sessionKey)
+        return toast('队列已清空，但已切换 Session，内容未放回输入框');
       if (restored) {
         const input = $('input');
         input.value = input.value.trim() ? `${restored}\n${input.value}` : restored;
@@ -6352,16 +6385,16 @@
   $('mentionClose').onclick = closeMention;
   $('workspaceBack').onclick = () => mobileBack('home');
   $('fileBack').onclick = () => mobileBack('workspace');
-  $('agentBack').onclick = () => mobileBack('home');
+  $('sessionBack').onclick = () => mobileBack('home');
   $('terminalBack').onclick = () => mobileBack('home');
   $('terminalClear').onclick = () => state.terminalEmulator?.clear();
   $('terminalClose').onclick = () => {
     if (state.terminal && confirm('关闭这个 Terminal？正在运行的进程会被终止。')) void closeTerminal();
   };
-  $('mobileAgentActions').onclick = () =>
-    $('mobileAgentActions').closest('.toolbar').classList.toggle('actions-open');
+  $('mobileSessionActions').onclick = () =>
+    $('mobileSessionActions').closest('.toolbar').classList.toggle('actions-open');
   document
-    .querySelectorAll('.agent-action')
+    .querySelectorAll('.session-action')
     .forEach(button =>
       button.addEventListener('click', () => button.closest('.toolbar').classList.remove('actions-open'))
     );
@@ -6384,26 +6417,26 @@
     if (state.historyNav.index < 0) void loadPromptHistory();
   });
   // ---- Keyboard shortcuts (web/shortcuts.js). This adapter is all the shortcuts see of the app.
-  const entryKey = ({kind, item}) => listKey(kind, kind === 'agent' ? item.agentId : item.terminalId);
+  const entryKey = ({kind, item}) => listKey(kind, kind === 'session' ? item.sessionKey : item.terminalId);
   /** Waiting for the user: a question or dialog, or follow-up advice that a reply or "continue" is due. */
   function needsAttention({kind, item}) {
-    if (kind !== 'agent') return false;
-    if (item.status === 'waiting_for_user' || state.activities.get(item.agentId)?.dialogs?.length)
+    if (kind !== 'session') return false;
+    if (item.status === 'waiting_for_user' || state.activities.get(item.sessionKey)?.dialogs?.length)
       return true;
-    if (state.unseen.has(item.agentId)) return true;
-    const advice = state.advice.get(item.agentId);
+    if (state.unseen.has(item.sessionKey)) return true;
+    const advice = state.advice.get(item.sessionKey);
     return advice?.state === 'ready' && ['needs_user', 'continue'].includes(advice.outcome);
   }
   /**
-   * The open Agent's newest recorded text output in the loaded transcript. Text still being streamed is
+   * The open session's newest recorded text output in the loaded transcript. Text still being streamed is
    * not recorded yet, so it is never included: a copy is always of finished text.
    */
   async function latestOutput() {
-    const items = (state.selectedKind === 'agent' && state.timeline?.items) || [],
+    const items = (state.selectedKind === 'session' && state.timeline?.items) || [],
       item = items.findLast(item => item.kind === 'assistant');
     if (!item) return null;
     const text = item.body ?? (await loadItemBody(item));
-    return {text: text.trim(), streaming: state.agent?.status === 'streaming'};
+    return {text: text.trim(), streaming: state.session?.status === 'streaming'};
   }
   /** Transcript blocks for j/k: its cards, and inside an expanded activity group, the group's cards. */
   const TRANSCRIPT_BLOCKS =
@@ -6426,18 +6459,18 @@
     sessions: () => sessionEntries().map(shortcutSession),
     allSessions: () => sessionEntries({applyFilter: false}).map(shortcutSession),
     reveal: index => {
-      if (index < state.agentVisibleCount) return;
-      state.agentVisibleCount = Math.ceil((index + 1) / state.agentPageSize) * state.agentPageSize;
-      renderAgentList();
+      if (index < state.sessionVisibleCount) return;
+      state.sessionVisibleCount = Math.ceil((index + 1) / state.sessionPageSize) * state.sessionPageSize;
+      renderSessionList();
     },
     selectedKey: currentKey,
     open: entry => {
       // Opening the open session again would reload it; on a phone it only has to come into view.
       if (entry.key === currentKey()) {
         shortcuts.noteSelection(entry.key);
-        return navigateMobile('agent');
+        return navigateMobile('session');
       }
-      return entry.kind === 'terminal' ? selectTerminal(entry.item, true, false) : selectAgent(entry.item);
+      return entry.kind === 'terminal' ? selectTerminal(entry.item, true, false) : selectSession(entry.item);
     },
     renderCursor: keys => {
       for (const key of keys) {
@@ -6451,20 +6484,20 @@
       if (!binding) return toast(`按键 ${slot + 1} 还没有绑定 Session`);
       openBoundSession(binding);
       // An already open session is not selected again; the highlight still comes to rest on it.
-      const key = listKey('agent', binding.agentId);
+      const key = listKey('session', binding.sessionKey);
       if (currentKey() === key) shortcuts.noteSelection(key);
     },
     bind: ({kind, item}) => {
-      if (kind !== 'agent') return toast('Terminal 不能绑定键盘按键');
-      const binding = sessionKeyboard.getBinding(item.agentId);
-      if (binding) return toast(`「${agentLabel(item)}」已绑定按键 ${binding.slot + 1}；按 x 清除`);
-      return bindKeyboard({agentId: item.agentId});
+      if (kind !== 'session') return toast('Terminal 不能绑定键盘按键');
+      const binding = sessionKeyboard.getBinding(item.sessionKey);
+      if (binding) return toast(`「${sessionLabel(item)}」已绑定按键 ${binding.slot + 1}；按 x 清除`);
+      return bindKeyboard({sessionKey: item.sessionKey});
     },
     unbind: ({kind, item}) => {
-      const binding = kind === 'agent' && sessionKeyboard.getBinding(item.agentId),
-        label = kind === 'agent' ? agentLabel(item) : item.title || 'Terminal';
+      const binding = kind === 'session' && sessionKeyboard.getBinding(item.sessionKey),
+        label = kind === 'session' ? sessionLabel(item) : item.title || 'Terminal';
       if (!binding) return toast(`「${label}」没有绑定键盘按键`);
-      sessionKeyboard.unbind(item.agentId);
+      sessionKeyboard.unbind(item.sessionKey);
       toast(`已清除「${label}」的按键 ${binding.slot + 1} 绑定`);
     },
     toggleVoice: toggleVoiceInput,
@@ -6487,7 +6520,7 @@
     if (el) shortcuts.focusBlock(el);
   });
   function currentKey() {
-    const item = state.selectedKind === 'agent' ? state.agent : state.terminal;
+    const item = state.selectedKind === 'session' ? state.session : state.terminal;
     return item ? entryKey({kind: state.selectedKind, item}) : null;
   }
   setMobileView('home', {replace: true});

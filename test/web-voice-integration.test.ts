@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm';
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const draft = source.slice(
   source.indexOf('  const handledDrafts = new Set()'),
-  source.indexOf('  function handleAgentEvent(')
+  source.indexOf('  function handleSessionEvent(')
 );
 
 describe('recorded audio transcription into the Web UI input', () => {
@@ -20,9 +20,9 @@ describe('recorded audio transcription into the Web UI input', () => {
     const state: any = {
       mediaRecorder: {mimeType: 'audio/webm'},
       mediaChunks: [],
-      mediaAgentId: 'remote:agent',
+      mediaSessionKey: 'remote:session',
       mediaBackendId: 'local',
-      agent: {agentId: 'remote:agent'},
+      session: {sessionKey: 'remote:session'},
       voiceCorrection: correction,
       voiceStream: null,
       pendingTranscription: null
@@ -38,14 +38,14 @@ describe('recorded audio transcription into the Web UI input', () => {
       toast = vi.fn();
     const cancellation = source.slice(
       source.indexOf('  function cancelVoiceRecording('),
-      source.indexOf('  function clearAgentSelection(')
+      source.indexOf('  function clearSessionSelection(')
     );
     const navigation = source.slice(
-      source.indexOf('  async function navigateAgent('),
+      source.indexOf('  async function navigateSession('),
       source.indexOf('  const performanceTime =')
     );
-    const {transcribeVoice, cancelVoiceRecording, navigateAgent} = runInNewContext(
-      `${cancellation}\n${transcription}\n${navigation}\n({transcribeVoice, cancelVoiceRecording, navigateAgent})`,
+    const {transcribeVoice, cancelVoiceRecording, navigateSession} = runInNewContext(
+      `${cancellation}\n${transcription}\n${navigation}\n({transcribeVoice, cancelVoiceRecording, navigateSession})`,
       {
         state,
         shortcuts: {inNormalMode: () => false},
@@ -55,8 +55,8 @@ describe('recorded audio transcription into the Web UI input', () => {
         splitResourceKey: (id: string) => ({backendId: id.split(':')[0]}),
         backendOf: () => backend,
         fetch: fetcher,
-        postAgent: vi.fn(async () => ({})),
-        selectAgent: vi.fn(async () => {}),
+        postSession: vi.fn(async () => ({})),
+        selectSession: vi.fn(async () => {}),
         $: (id: string) => (elements[id] ??= {classList: {remove: vi.fn()}}),
         toast
       }
@@ -68,7 +68,7 @@ describe('recorded audio transcription into the Web UI input', () => {
       correction,
       transcribeVoice,
       cancelVoiceRecording,
-      navigateAgent,
+      navigateSession,
       requests,
       toast,
       elements,
@@ -83,21 +83,21 @@ describe('recorded audio transcription into the Web UI input', () => {
     await done;
     expect(h.input.value).toBe('已有草稿 识别原文');
     const owner = h.correction.begin.mock.calls[0][0];
-    expect(owner).toMatchObject({agentId: 'remote:agent', transcribeBackendId: 'local', at: 5});
+    expect(owner).toMatchObject({sessionKey: 'remote:session', transcribeBackendId: 'local', at: 5});
     expect(h.correction.end).toHaveBeenCalledWith(owner, '识别原文');
     expect(h.fetcher.mock.calls[0][0]).toBe('http://localhost:11318/api/v1/transcribe');
   });
   it('inserts and corrects a transcription that arrives after switching Agent, in the shared composer', async () => {
     const h = harness(),
       done = h.transcribeVoice();
-    h.state.agent = {agentId: 'remote:other'};
+    h.state.session = {sessionKey: 'remote:other'};
     h.resolve(new Response(JSON.stringify({data: {text: '晚到原文'}})));
     await done;
     expect(h.fetcher.mock.calls[0][1].signal!.aborted).toBe(false);
     expect(h.input.value).toBe('已有草稿 晚到原文');
     const owner = h.correction.begin.mock.calls[0][0];
     // The correction context stays with the Agent the audio was recorded for.
-    expect(owner).toMatchObject({agentId: 'remote:agent', at: 5});
+    expect(owner).toMatchObject({sessionKey: 'remote:session', at: 5});
     expect(h.correction.end).toHaveBeenCalledWith(owner, '晚到原文');
     expect(h.toast).toHaveBeenCalledWith('语音已转换为文字');
   });
@@ -105,11 +105,11 @@ describe('recorded audio transcription into the Web UI input', () => {
     const h = harness(),
       done = h.transcribeVoice();
     const signal = h.fetcher.mock.calls[0][1].signal!;
-    expect(h.state.mediaAgentId).toBeNull();
+    expect(h.state.mediaSessionKey).toBeNull();
     h.cancelVoiceRecording();
-    h.state.agent = {agentId: 'remote:other'};
+    h.state.session = {sessionKey: 'remote:other'};
     h.cancelVoiceRecording();
-    h.state.agent = {agentId: 'remote:agent'};
+    h.state.session = {sessionKey: 'remote:session'};
     expect(signal.aborted).toBe(true);
     expect(h.elements.voiceInput.disabled).toBe(false);
     h.resolve(new Response(JSON.stringify({data: {text: '晚到原文'}})));
@@ -121,7 +121,7 @@ describe('recorded audio transcription into the Web UI input', () => {
   it('cancels a pending transcription when navigating within the same Agent', async () => {
     const h = harness(),
       done = h.transcribeVoice();
-    await h.navigateAgent('other-branch-entry');
+    await h.navigateSession('other-branch-entry');
     expect(h.fetcher.mock.calls[0][1].signal!.aborted).toBe(true);
     expect(h.state.pendingTranscription).toBeNull();
     h.resolve(new Response(JSON.stringify({data: {text: '旧分支的晚到原文'}})));
@@ -162,7 +162,7 @@ describe('recorded audio transcription into the Web UI input', () => {
       h.cancelVoiceRecording();
       h.state.mediaRecorder = {mimeType: 'audio/webm'};
       h.state.mediaChunks = [];
-      h.state.mediaAgentId = 'remote:agent';
+      h.state.mediaSessionKey = 'remote:session';
       h.state.mediaBackendId = 'local';
       const current = h.transcribeVoice(),
         pending = h.state.pendingTranscription;
@@ -193,8 +193,8 @@ describe('draft into the current Web UI input', () => {
       const backend = {id: 'local', ws: {readyState: 1, send: (text: string) => sent.push(JSON.parse(text))}};
       const correction = {begin: vi.fn(), end: vi.fn()};
       const state = {
-        selectedKind: 'agent',
-        agent: {agentId: 'local:agent', backendId: 'local'},
+        selectedKind: 'session',
+        session: {sessionKey: 'local:session', backendId: 'local'},
         voiceCorrection: correction,
         [active]: {}
       };
@@ -219,8 +219,8 @@ describe('draft into the current Web UI input', () => {
     const backend = {id: 'local'},
       correction = {begin: vi.fn(), end: vi.fn()};
     const state = {
-      selectedKind: 'agent',
-      agent: {agentId: 'local:agent', backendId: 'local'},
+      selectedKind: 'session',
+      session: {sessionKey: 'local:session', backendId: 'local'},
       voiceCorrection: correction
     };
     const {handleDraftEvent} = runInNewContext(`${draft}\n({handleDraftEvent})`, {
@@ -234,15 +234,15 @@ describe('draft into the current Web UI input', () => {
     });
     handleDraftEvent({backendId: 'local', draft: {id: 'external', text: '外部原文', mode: 'append'}});
     const owner = correction.begin.mock.calls[0][0];
-    expect(owner).toMatchObject({agentId: 'local:agent', transcribeBackendId: 'local', at: 3});
+    expect(owner).toMatchObject({sessionKey: 'local:session', transcribeBackendId: 'local', at: 3});
     expect(correction.end).toHaveBeenCalledWith(owner, '外部原文');
   });
   it('never switches Agent and only inserts into the displayed backend', () => {
     const sent: any[] = [],
       input = {value: 'hello', focus: vi.fn(), setSelectionRange: vi.fn(), scrollTop: 0, scrollHeight: 10};
     const backend = {id: 'a', ws: {readyState: 1, send: (message: string) => sent.push(JSON.parse(message))}};
-    const state: any = {selectedKind: 'agent', agent: {agentId: 'b:other', backendId: 'b'}};
-    const selectAgent = vi.fn();
+    const state: any = {selectedKind: 'session', session: {sessionKey: 'b:other', backendId: 'b'}};
+    const selectSession = vi.fn();
     const {handleDraftEvent} = runInNewContext(`${draft}\n({handleDraftEvent})`, {
       state,
       shortcuts: {inNormalMode: () => false},
@@ -250,27 +250,27 @@ describe('draft into the current Web UI input', () => {
       WebSocket: {OPEN: 1},
       $: () => input,
       toast: vi.fn(),
-      selectAgent
+      selectSession
     });
     const message = {backendId: 'a', draft: {id: 'one', text: 'world', mode: 'append'}};
     handleDraftEvent(message);
     expect(input.value).toBe('hello');
     expect(sent).toEqual([]);
-    state.agent = {agentId: 'a:current', backendId: 'a'};
+    state.session = {sessionKey: 'a:current', backendId: 'a'};
     handleDraftEvent(message);
     expect(input.value).toBe('hello world');
     expect(sent).toEqual([{type: 'draft_ack', id: 'one'}]);
     handleDraftEvent(message);
     expect(input.value).toBe('hello world');
     expect(sent).toHaveLength(2); // replay: re-ack, never insert twice
-    expect(selectAgent).not.toHaveBeenCalled();
+    expect(selectSession).not.toHaveBeenCalled();
   });
 
   it('leaves text pending until the page has an Agent selected', () => {
     const sent: any[] = [],
       input = {value: '', focus: vi.fn(), setSelectionRange: vi.fn(), scrollTop: 0, scrollHeight: 0};
     const backend = {id: 'a', ws: {readyState: 1, send: (message: string) => sent.push(JSON.parse(message))}};
-    const state: any = {selectedKind: 'agent', agent: null};
+    const state: any = {selectedKind: 'session', session: null};
     const {handleDraftEvent} = runInNewContext(`${draft}\n({handleDraftEvent})`, {
       state,
       shortcuts: {inNormalMode: () => false},
@@ -283,7 +283,7 @@ describe('draft into the current Web UI input', () => {
     handleDraftEvent(message);
     expect(input.value).toBe('');
     expect(sent).toEqual([]);
-    state.agent = {agentId: 'a:current', backendId: 'a'};
+    state.session = {sessionKey: 'a:current', backendId: 'a'};
     handleDraftEvent(message);
     expect(input.value).toBe('memo');
     expect(sent).toEqual([{type: 'draft_ack', id: 'two'}]);

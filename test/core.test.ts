@@ -201,16 +201,16 @@ describe('agent manager', () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      m = new Sessions(ws, (id, cwd) => new MockBackend(id, cwd));
+      m = new Sessions(ws, (cwd, options) => new MockBackend(cwd, options));
     const a = await m.create(w.id);
     const received: any[] = [],
       details: any[] = [];
-    m.subscribeAll((agentId, e) => agentId === a.agentId && received.push(e));
-    const focus = await m.focus(a.agentId, message => details.push(message));
+    m.subscribeAll((sessionId, e) => sessionId === a.sessionId && received.push(e));
+    const focus = await m.focus(a.sessionId, message => details.push(message));
     expect(focus.snapshot).toMatchObject({page: {items: [], total: 0}, live: null, dialogRequests: []});
     const {sessionId} = focus.snapshot;
-    await m.command(a.agentId, 'prompt', 'hello');
-    expect((await m.state(a.agentId)).status).toBe('idle');
+    await m.command(a.sessionId, 'prompt', 'hello');
+    expect((await m.state(a.sessionId)).status).toBe('idle');
     // Each activity change follows the event that caused it. Streamed text is not an event.
     expect(received.map(x => x.event.type)).toEqual([
       'agent_start',
@@ -240,75 +240,73 @@ describe('agent manager', () => {
         clearLive: true
       }
     ]);
-    for (let i = 0; i < 29; i++) await m.command(a.agentId, 'prompt', `message-${i}`);
-    const page = await m.timeline(a.agentId, 5);
+    for (let i = 0; i < 29; i++) await m.command(a.sessionId, 'prompt', `message-${i}`);
+    const page = await m.timeline(a.sessionId, 5);
     expect(page).toMatchObject({sessionId, total: 60, start: 55, hasMore: true});
-    const older = await m.timeline(a.agentId, 5, page.items[0].id);
+    const older = await m.timeline(a.sessionId, 5, page.items[0].id);
     expect(older).toMatchObject({start: 50, items: expect.any(Array)});
     expect(older.items.at(-1).id).not.toBe(page.items[0].id);
-    await expect(m.timeline(a.agentId, 5, 'missing')).rejects.toMatchObject({
+    await expect(m.timeline(a.sessionId, 5, 'missing')).rejects.toMatchObject({
       code: 'TIMELINE_ITEM_NOT_FOUND'
     });
-    expect(await m.item(a.agentId, sessionId, page.items[0].id)).toEqual({
+    expect(await m.item(a.sessionId, page.items[0].id)).toEqual({
       id: page.items[0].id,
       body: page.items[0].body
     });
-    await expect(m.item(a.agentId, 'other-session', page.items[0].id)).rejects.toMatchObject({
-      code: 'TIMELINE_ITEM_NOT_FOUND'
-    });
-    await m.setSessionName(a.agentId, 'Named Session');
-    expect(m.list().find(x => x.agentId === a.agentId)?.sessionName).toBe('Named Session');
-    await m.dispose(a.agentId);
-    expect(m.list().find(x => x.agentId === a.agentId)?.status).toBe('unloaded');
-    await m.command(a.agentId, 'prompt', 'x');
-    expect((await m.state(a.agentId)).status).toBe('idle');
+    await expect(m.item(a.sessionId, 'missing')).rejects.toMatchObject({code: 'TIMELINE_ITEM_NOT_FOUND'});
+    await m.setSessionName(a.sessionId, 'Named Session');
+    expect(m.list().find(x => x.sessionId === a.sessionId)?.sessionName).toBe('Named Session');
+    await m.dispose(a.sessionId);
+    expect(m.list().find(x => x.sessionId === a.sessionId)?.status).toBe('unloaded');
+    await m.command(a.sessionId, 'prompt', 'x');
+    expect((await m.state(a.sessionId)).status).toBe('idle');
   });
   it('restores metadata without starting backends and loads once on demand', async () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      source = new Sessions(ws, (id, cwd) => new MockBackend(id, cwd)),
+      source = new Sessions(ws, (cwd, options) => new MockBackend(cwd, options)),
       saved = await source.create(w.id);
-    await source.setSessionName(saved.agentId, 'Persisted Agent Name');
-    const persisted = {...source.get(saved.agentId).record};
+    await source.setSessionName(saved.sessionId, 'Persisted Agent Name');
+    const persisted = {...source.get(saved.sessionId).record};
     let starts = 0;
-    const restored = new Sessions(ws, (id, cwd, session) => {
+    const restored = new Sessions(ws, (cwd, options) => {
       starts++;
-      return new MockBackend(id, cwd, session);
+      return new MockBackend(cwd, options);
     });
     await restored.restore([persisted]);
     expect(starts).toBe(0);
     expect(restored.list()[0].status).toBe('unloaded');
-    expect(restored.isLoaded(saved.agentId)).toBe(false);
-    await Promise.all([restored.timeline(saved.agentId), restored.session(saved.agentId)]);
+    expect(restored.isLoaded(saved.sessionId)).toBe(false);
+    await Promise.all([restored.timeline(saved.sessionId), restored.tree(saved.sessionId)]);
     expect(starts).toBe(1);
-    expect(restored.isLoaded(saved.agentId)).toBe(true);
+    expect(restored.isLoaded(saved.sessionId)).toBe(true);
     expect(restored.list()[0].sessionName).toBe('Persisted Agent Name');
-    expect((await restored.sessionInfo(saved.agentId)).sessionName).toBe('Persisted Agent Name');
+    expect((await restored.sessionInfo(saved.sessionId)).sessionName).toBe('Persisted Agent Name');
   });
   it('rejects archiving an active agent', async () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      m = new Sessions(ws, (id, cwd) => new MockBackend(id, cwd)),
+      m = new Sessions(ws, (cwd, options) => new MockBackend(cwd, options)),
       a = await m.create(w.id);
-    m.get(a.agentId).record.status = 'streaming';
-    await expect(m.archive(a.agentId)).rejects.toMatchObject({code: 'AGENT_ACTIVE'});
+    m.get(a.sessionId).record.status = 'streaming';
+    await expect(m.archive(a.sessionId)).rejects.toMatchObject({code: 'SESSION_ACTIVE'});
     expect(m.list()).toHaveLength(1);
   });
   it('forks before a selected user message and returns its text', async () => {
     const root = await temp(),
       ws = new WorkspaceStore(),
       w = ws.add('x', root),
-      m = new Sessions(ws, (id, cwd, session) => {
-        const backend = new MockBackend(id, cwd, session);
+      m = new Sessions(ws, (cwd, options) => {
+        const backend = new MockBackend(cwd, options);
         backend.fork = async () => ({sessionFile: path.join(root, 'fork.jsonl'), selectedText: 'edit me'});
         return backend;
       });
     const source = await m.create(w.id),
-      result = await m.fork(source.agentId, 'entry-1');
+      result = await m.fork(source.sessionId, 'entry-1');
     expect(result.selectedText).toBe('edit me');
-    expect(result.agent.agentId).not.toBe(source.agentId);
+    expect(result.session.sessionId).not.toBe(source.sessionId);
     expect(m.list()).toHaveLength(2);
   });
 });

@@ -212,7 +212,7 @@ try {
   console.log(`Remote Pi is ready: http://${host}:${address?.port ?? port}`);
   console.log(
     noAuth
-      ? 'Auth is disabled (--no-auth). Anyone who can reach this address can control the agents; leave the pairing code empty in the Web UI.'
+      ? 'Auth is disabled (--no-auth). Anyone who can reach this address can control the sessions; leave the pairing code empty in the Web UI.'
       : 'Open this URL and enter the pairing code manually.'
   );
 } catch (error) {

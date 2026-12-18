@@ -2,6 +2,7 @@ import {afterEach, describe, expect, it} from 'vitest';
 import {mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import {MetadataStore} from '../src/metadata-store.js';
 import type {SessionRecord} from '../src/sessions.js';
 
@@ -16,10 +17,9 @@ const open = async () => {
   stores.push(store);
   return {dir, store};
 };
-const agent = (id: string, workspaceId: string, lastActiveAt: string): SessionRecord => ({
-  agentId: id,
+const session = (id: string, workspaceId: string, lastActiveAt: string): SessionRecord => ({
+  sessionId: id,
   workspaceId,
-  sessionId: `session-${id}`,
   cwd: tmpdir(),
   status: 'unloaded',
   crossAgent: false,
@@ -28,7 +28,7 @@ const agent = (id: string, workspaceId: string, lastActiveAt: string): SessionRe
 });
 
 describe('SQLite metadata store', () => {
-  it('persists workspaces and orders active agents by indexed activity time', async () => {
+  it('persists workspaces and orders active sessions by indexed activity time', async () => {
     const {dir, store} = await open(),
       workspace = {
         id: 'workspace-1',
@@ -37,20 +37,20 @@ describe('SQLite metadata store', () => {
         createdAt: '2026-01-01T00:00:00.000Z'
       };
     store.saveWorkspace(workspace);
-    store.saveAgent(agent('older', workspace.id, '2026-01-02T00:00:00.000Z'));
-    store.saveAgent(agent('newer', workspace.id, '2026-01-03T00:00:00.000Z'));
-    expect(store.listAgents().map(item => item.agentId)).toEqual(['newer', 'older']);
-    store.archiveAgent(agent('newer', workspace.id, '2026-01-03T00:00:00.000Z'));
-    expect(store.listAgents().map(item => item.agentId)).toEqual(['older']);
+    store.saveSession(session('older', workspace.id, '2026-01-02T00:00:00.000Z'));
+    store.saveSession(session('newer', workspace.id, '2026-01-03T00:00:00.000Z'));
+    expect(store.listOpenSessions().map(item => item.sessionId)).toEqual(['newer', 'older']);
+    store.archiveSession(session('newer', workspace.id, '2026-01-03T00:00:00.000Z'));
+    expect(store.listOpenSessions().map(item => item.sessionId)).toEqual(['older']);
     store.close();
     stores.splice(stores.indexOf(store), 1);
     const reopened = new MetadataStore(dir);
     reopened.init();
     stores.push(reopened);
     expect(reopened.listWorkspaces()).toMatchObject([{id: workspace.id, label: workspace.label}]);
-    expect(reopened.listAgents().map(item => item.agentId)).toEqual(['older']);
+    expect(reopened.listOpenSessions().map(item => item.sessionId)).toEqual(['older']);
   });
-  it('does not resurrect an archived agent through a delayed write', async () => {
+  it('does not resurrect an archived session through a delayed write', async () => {
     const {store} = await open(),
       workspace = {
         id: 'workspace-1',
@@ -58,13 +58,13 @@ describe('SQLite metadata store', () => {
         rootPath: tmpdir(),
         createdAt: '2026-01-01T00:00:00.000Z'
       },
-      record = agent('archived', workspace.id, '2026-01-03T00:00:00.000Z');
+      record = session('archived', workspace.id, '2026-01-03T00:00:00.000Z');
     store.saveWorkspace(workspace);
-    store.saveAgent(record);
-    store.archiveAgent(record);
-    store.scheduleAgent({...record, lastActiveAt: '2026-01-04T00:00:00.000Z'});
+    store.saveSession(record);
+    store.archiveSession(record);
+    store.scheduleSession({...record, lastActiveAt: '2026-01-04T00:00:00.000Z'});
     store.flush();
-    expect(store.listAgents()).toEqual([]);
+    expect(store.listOpenSessions()).toEqual([]);
   });
   it('keeps the committed template safe from ordinary saves and delayed state writes', async () => {
     const {dir, store} = await open();
@@ -72,47 +72,47 @@ describe('SQLite metadata store', () => {
     store.saveWorkspace(workspace);
     const first = {id: 'a', name: 'A', mode: 'append' as const, systemPrompt: 'Original'};
     const second = {id: 'b', name: 'B', mode: 'append' as const, systemPrompt: 'Chosen'};
-    const original = {...agent('agent', workspace.id, '2026-01-02T00:00:00.000Z'), template: first};
-    store.saveAgent(original);
-    store.scheduleAgent(original);
-    const chosen = {...original, sessionId: 'replacement', template: second};
-    store.commitAgentTemplate(chosen);
+    const original = {...session('session', workspace.id, '2026-01-02T00:00:00.000Z'), template: first};
+    store.saveSession(original);
+    store.scheduleSession(original);
+    const chosen = {...original, sessionName: 'replacement', template: second};
+    store.commitSessionTemplate(chosen);
     store.flush();
-    expect(store.listAgents()[0]).toMatchObject({sessionId: 'replacement', template: second});
-    store.saveAgent(original);
-    store.scheduleAgent(original);
+    expect(store.listOpenSessions()[0]).toMatchObject({sessionName: 'replacement', template: second});
+    store.saveSession(original);
+    store.scheduleSession(original);
     store.flush();
-    expect(store.listAgents()[0].template).toEqual(second);
-    store.commitAgentTemplate({...chosen, template: undefined});
-    store.saveAgent(original);
-    store.scheduleAgent(original);
+    expect(store.listOpenSessions()[0].template).toEqual(second);
+    store.commitSessionTemplate({...chosen, template: undefined});
+    store.saveSession(original);
+    store.scheduleSession(original);
     store.close();
     const reopened = new MetadataStore(dir);
     reopened.init();
     stores.push(reopened);
-    expect(reopened.listAgents()[0].template).toBeUndefined();
+    expect(reopened.listOpenSessions()[0].template).toBeUndefined();
   });
 
   it('commits template and session metadata atomically', async () => {
     const {dir, store} = await open();
     const workspace = {id: 'w', label: 'w', rootPath: dir, createdAt: '2026-01-01T00:00:00.000Z'};
     store.saveWorkspace(workspace);
-    const original = agent('agent', workspace.id, '2026-01-02T00:00:00.000Z');
-    store.saveAgent(original);
-    const before = store.listAgents();
+    const original = session('session', workspace.id, '2026-01-02T00:00:00.000Z');
+    store.saveSession(original);
+    const before = store.listOpenSessions();
     expect(() =>
-      store.commitAgentTemplate({
+      store.commitSessionTemplate({
         ...original,
         workspaceId: 'missing',
         template: {id: 'b', name: 'B', mode: 'append', systemPrompt: 'New'}
       })
     ).toThrow();
-    expect(store.listAgents()).toEqual(before);
-    store.archiveAgent(original);
-    expect(() => store.commitAgentTemplate(original)).toThrow(
-      expect.objectContaining({code: 'AGENT_NOT_FOUND'})
+    expect(store.listOpenSessions()).toEqual(before);
+    store.archiveSession(original);
+    expect(() => store.commitSessionTemplate(original)).toThrow(
+      expect.objectContaining({code: 'SESSION_NOT_FOUND'})
     );
-    expect(store.listAgents()).toEqual([]);
+    expect(store.listOpenSessions()).toEqual([]);
   });
 
   it('indexes session files and returns the newest page through SQL', async () => {
@@ -127,7 +127,7 @@ describe('SQLite metadata store', () => {
     const first = path.join(dir, 'first.jsonl'),
       second = path.join(dir, 'second.jsonl');
     await Promise.all([writeFile(first, '{}\n'), writeFile(second, '{}\n')]);
-    store.syncSessions(workspace.id, dir, [
+    store.syncSessionFiles(workspace.id, dir, [
       {
         path: first,
         id: 'first',
@@ -149,43 +149,49 @@ describe('SQLite metadata store', () => {
         allMessagesText: 'second'
       }
     ]);
-    expect(store.listSessions(dir, 1)).toMatchObject([{id: 'second', messageCount: 2}]);
-    expect(store.hasSession(dir, first)).toBe(true);
+    expect(store.listSessionFiles(dir, 1)).toMatchObject([{id: 'second', messageCount: 2}]);
+    expect(store.hasSessionFile(dir, first)).toBe(true);
   });
 
-  it('gives former orchestrators cross-agent communication once, when the column is added', async () => {
-    const {dir, store} = await open(),
-      workspace = {
-        id: 'workspace-1',
-        label: 'Workspace',
-        rootPath: dir,
-        createdAt: '2026-01-01T00:00:00.000Z'
-      };
-    store.saveWorkspace(workspace);
-    store.saveAgent(agent('legacy', workspace.id, '2026-01-02T00:00:00.000Z'));
-    store.saveAgent(agent('boss', workspace.id, '2026-01-03T00:00:00.000Z'));
-    // A database from before cross-agent communication: only the profile said what an Agent was.
-    store.connection.prepare("UPDATE agents SET profile='collab' WHERE id=?").run('legacy');
-    store.connection.prepare("UPDATE agents SET profile='orchestrator' WHERE id=?").run('boss');
-    store.connection.exec('ALTER TABLE agents DROP COLUMN cross_agent');
-    store.close();
-    stores.splice(stores.indexOf(store), 1);
-
+  it('reads the sessions of an older database by their Pi id, once, one row each', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'pi2web-metadata-')),
+      legacy = new Database(path.join(dir, 'pi2web.db'));
+    // Before sessions were keyed by their Pi id: an `agents` table with ids of its own (and each session's
+    // Pi id), here with two rows for a session opened again after an archive.
+    legacy.exec(`
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, label TEXT NOT NULL, root_path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
+      CREATE TABLE agents (
+        id TEXT PRIMARY KEY, workspace_id TEXT, session_id TEXT NOT NULL, session_file TEXT, session_name TEXT,
+        cwd TEXT NOT NULL, status TEXT NOT NULL, profile TEXT NOT NULL DEFAULT 'default', template TEXT,
+        created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER
+      );
+      INSERT INTO agents VALUES('agent-1', NULL, 's-plain', NULL, 'Plain', '/tmp', 'idle', 'collab', NULL, 1000, 3000, NULL);
+      INSERT INTO agents VALUES('agent-2', NULL, 's-boss', NULL, 'Boss', '/tmp', 'idle', 'orchestrator', NULL, 1000, 2000, NULL);
+      INSERT INTO agents VALUES('agent-3', NULL, 's-boss', NULL, 'Boss before', '/tmp', 'idle', 'orchestrator', NULL, 500, 900, 950);
+      INSERT INTO agents VALUES('agent-4', NULL, 's-gone', NULL, 'Gone', '/tmp', 'unloaded', 'default', NULL, 100, 200, 300);
+    `);
+    legacy.close();
     const reopen = () => {
-      const reopened = new MetadataStore(dir);
-      reopened.init();
-      stores.push(reopened);
-      return reopened;
+      const store = new MetadataStore(dir);
+      store.init();
+      stores.push(store);
+      return store;
     };
     const upgraded = reopen();
-    expect(upgraded.listAgents()).toMatchObject([
-      {agentId: 'boss', crossAgent: true},
-      {agentId: 'legacy', crossAgent: false}
+    // A former orchestrator is a session like any other: cross-agent communication is off until turned on.
+    expect(upgraded.listOpenSessions()).toMatchObject([
+      {sessionId: 's-plain', sessionName: 'Plain', crossAgent: false},
+      {sessionId: 's-boss', sessionName: 'Boss', crossAgent: false}
     ]);
-    // Turned off later, it stays off: the profile is not read again.
-    upgraded.saveAgent({...upgraded.listAgents()[0], crossAgent: false});
+    expect(upgraded.archivedSession('s-gone')).toMatchObject({sessionName: 'Gone'});
+    // Once only: the old table stays as a backup and is not read again.
+    upgraded.saveSession({...upgraded.listOpenSessions()[1], sessionName: 'Renamed'});
     upgraded.close();
     stores.splice(stores.indexOf(upgraded), 1);
-    expect(reopen().listAgents()[0]).toMatchObject({agentId: 'boss', crossAgent: false});
+    const again = reopen();
+    expect(again.listOpenSessions()[1]).toMatchObject({sessionId: 's-boss', sessionName: 'Renamed'});
+    expect(again.connection.prepare('SELECT COUNT(*) AS n FROM agents_before_sessions').get()).toEqual({
+      n: 4
+    });
   });
 });

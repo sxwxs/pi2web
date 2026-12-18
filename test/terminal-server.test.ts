@@ -48,14 +48,14 @@ describe('terminal API', () => {
       root = await mkdtemp(path.join(tmpdir(), 'remote-pi-ws-'));
     const workspaces = new WorkspaceStore(),
       workspace = workspaces.add('x', root),
-      agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd)),
+      sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options)),
       ptys: FakePty[] = [];
     const terminals = new TerminalManager(workspaces, () => {
       const value = new FakePty();
       ptys.push(value);
       return value;
     });
-    server = new RemotePiServer({port: 0, dataDir, workspaces, agents, terminals});
+    server = new RemotePiServer({port: 0, dataDir, workspaces, sessions, terminals});
     const auth = await server.auth.init(),
       address = await server.start(),
       base = `http://127.0.0.1:${address!.port}`;

@@ -52,7 +52,7 @@ it('serializes the full session of a long linear conversation', async () => {
     settingsManager,
     resourceLoader
   });
-  const backend = await SdkBackend.fromSession(session, 'agent-a', dir);
+  const backend = await SdkBackend.fromSession(session, dir);
   cleanups.push(() => backend.dispose());
 
   const data = JSON.parse(JSON.stringify(await backend.getSession()));

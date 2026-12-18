@@ -37,19 +37,19 @@ describe('dialogs that open on their confirm button', () => {
   it('opens the key binding and key colour dialogs on the confirm button', async () => {
     const modal = vi.fn(async () => null);
     const {bindKeyboard, changeKeyboardColor} = runInNewContext(
-      `${slice('  async function bindKeyboard(', '  async function createAgent(')}\n({bindKeyboard, changeKeyboardColor})`,
+      `${slice('  async function bindKeyboard(', '  async function createSession(')}\n({bindKeyboard, changeKeyboardColor})`,
       {
         modal,
         toast: vi.fn(),
-        state: {agents: [{agentId: 'a'}]},
+        state: {sessions: [{sessionKey: 'a'}]},
         sessionKeyboard: {
           getFreeSlots: () => [0],
-          getBinding: (agentId: string) => (agentId === 'bound' ? {slot: 1, color: '#ffffff'} : null)
+          getBinding: (sessionKey: string) => (sessionKey === 'bound' ? {slot: 1, color: '#ffffff'} : null)
         }
       }
     );
-    await bindKeyboard({agentId: 'a'});
-    await changeKeyboardColor({agentId: 'bound'});
+    await bindKeyboard({sessionKey: 'a'});
+    await changeKeyboardColor({sessionKey: 'bound'});
     expect(modal.mock.calls.map(call => (call as unknown[])[3])).toEqual([{focusOk: true}, {focusOk: true}]);
   });
 });

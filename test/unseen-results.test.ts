@@ -15,20 +15,20 @@ const reply = (text: string, extra: Record<string, unknown> = {}) => ({
 });
 const run = (
   results: UnseenResults,
-  agentId: string,
+  sessionId: string,
   text: string,
   settled: Record<string, unknown> = {}
 ) => {
-  results.handleAgentEvent(agentId, {type: 'agent_start'});
-  results.handleAgentEvent(agentId, reply(text));
-  results.handleAgentEvent(agentId, {type: 'agent_settled', ...settled});
+  results.handleAgentEvent(sessionId, {type: 'agent_start'});
+  results.handleAgentEvent(sessionId, reply(text));
+  results.handleAgentEvent(sessionId, {type: 'agent_settled', ...settled});
 };
 
 describe('UnseenResults', () => {
   it('flags a finished run until it is seen, and a new run replaces it', () => {
     const results = new UnseenResults(),
       changes: Array<[string, unknown]> = [];
-    results.subscribe((agentId, result) => changes.push([agentId, result]));
+    results.subscribe((sessionId, result) => changes.push([sessionId, result]));
     run(results, 'a', '## 完成\n\n已修复 `foo` 并通过测试。');
     expect(results.get('a')).toMatchObject({outcome: 'completed', preview: '完成 已修复 foo 并通过测试。'});
     results.handleAgentEvent('a', {type: 'agent_start'});
@@ -83,18 +83,21 @@ afterEach(async () => {
 });
 
 /** A server with one Agent whose runs the test finishes, and clients subscribed to it. */
-async function serverWithAgent() {
+async function serverWithSession() {
   const dir = await mkdtemp(path.join(tmpdir(), 'pi-unseen-'));
   const workspaceDir = path.join(dir, 'workspace');
   await mkdir(workspaceDir);
   const workspaces = new WorkspaceStore(),
     workspace = workspaces.add('test', workspaceDir);
   let backend!: ControlledBackend;
-  const agents = new Sessions(workspaces, (id, cwd) => (backend = new ControlledBackend(id, cwd)));
-  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, agents});
+  const sessions = new Sessions(
+    workspaces,
+    (cwd, options) => (backend = new ControlledBackend(cwd, options))
+  );
+  const server = new RemotePiServer({port: 0, dataDir: path.join(dir, 'data'), workspaces, sessions});
   const {token} = await server.auth.init(),
     address = await server.start();
-  const agent = await agents.create(workspace.id);
+  const session = await sessions.create(workspace.id);
   const sockets: WebSocket[] = [];
   cleanup.push(async () => {
     for (const socket of sockets) socket.terminate();
@@ -116,44 +119,44 @@ async function serverWithAgent() {
     backend.publish(reply(text));
     backend.publish({type: 'agent_settled'});
   };
-  return {server, agent, connect, finishRun};
+  return {server, session, connect, finishRun};
 }
 
 describe('unseen results over the WebSocket', () => {
   it('are sent to every client and cleared by mark_seen from any of them', async () => {
-    const {server, agent, connect, finishRun} = await serverWithAgent();
+    const {server, session, connect, finishRun} = await serverWithSession();
     const phone = await connect();
     finishRun('Done: tests pass.');
     await waitFor(() => phone.frames.some(f => f.type === 'result_unseen' && f.result));
     // A client that connects later gets it with the Agent states.
     const computer = await connect();
     const replayed = computer.frames.find(f => f.type === 'result_unseen');
-    expect(replayed).toMatchObject({agentId: agent.agentId, result: {preview: 'Done: tests pass.'}});
+    expect(replayed).toMatchObject({sessionId: session.sessionId, result: {preview: 'Done: tests pass.'}});
     expect(computer.frames.indexOf(replayed)).toBeGreaterThan(
-      computer.frames.findIndex(f => f.type === 'agent_state')
+      computer.frames.findIndex(f => f.type === 'session_state')
     );
     computer.socket.send(
-      JSON.stringify({type: 'mark_seen', agentId: agent.agentId, settledAt: replayed.result.settledAt})
+      JSON.stringify({type: 'mark_seen', sessionId: session.sessionId, settledAt: replayed.result.settledAt})
     );
     await waitFor(() => phone.frames.some(f => f.type === 'result_unseen' && f.result === null));
     expect(server.unseen.all()).toEqual([]);
   });
 
   it('a late mark_seen clears only the result it names, not one that finished meanwhile', async () => {
-    const {server, agent, connect, finishRun} = await serverWithAgent();
+    const {server, session, connect, finishRun} = await serverWithSession();
     const phone = await connect();
     finishRun('first');
-    await waitFor(() => !!server.unseen.get(agent.agentId));
-    const shown = server.unseen.get(agent.agentId)!.settledAt;
+    await waitFor(() => !!server.unseen.get(session.sessionId));
+    const shown = server.unseen.get(session.sessionId)!.settledAt;
     // The phone's mark_seen for the first result is held up (say, in a tunnel); meanwhile the Agent
     // runs again and finishes.
     await new Promise(resolve => setTimeout(resolve, 5));
     finishRun('second');
-    await waitFor(() => server.unseen.get(agent.agentId)?.preview === 'second');
-    phone.socket.send(JSON.stringify({type: 'mark_seen', agentId: agent.agentId, settledAt: shown}));
+    await waitFor(() => server.unseen.get(session.sessionId)?.preview === 'second');
+    phone.socket.send(JSON.stringify({type: 'mark_seen', sessionId: session.sessionId, settledAt: shown}));
     phone.socket.send(JSON.stringify({type: 'subscribe_all'})); // Processed after mark_seen.
     await waitFor(() => phone.frames.filter(f => f.type === 'subscribed_all').length === 2);
-    expect(server.unseen.get(agent.agentId)?.preview).toBe('second');
+    expect(server.unseen.get(session.sessionId)?.preview).toBe('second');
   });
 });
 

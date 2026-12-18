@@ -66,15 +66,22 @@ function harness({enabled = true, remote = false, includeContext = false} = {}) 
       }
     }
   };
-  const agent = {agentId: remote ? 'remote:agent' : 'local:agent', backendId: remote ? 'remote' : 'local'};
-  const owner = {agentId: agent.agentId, transcribeBackendId: backend.id, input, at: input.value.length};
+  const agent = {sessionKey: remote ? 'remote:agent' : 'local:agent', backendId: remote ? 'remote' : 'local'};
+  const owner = {
+    sessionKey: agent.sessionKey,
+    transcribeBackendId: backend.id,
+    input,
+    at: input.value.length
+  };
   const requests: ReturnType<typeof deferred>[] = [];
   const request = vi.fn(() => {
     const d = deferred();
     requests.push(d);
     return d.promise;
   });
-  const getContext = vi.fn(async (_agentId: string, _options: RequestInit): Promise<any> => ({context: {}}));
+  const getContext = vi.fn(
+    async (_sessionId: string, _options: RequestInit): Promise<any> => ({context: {}})
+  );
   const toast = vi.fn(),
     onWrite = vi.fn();
   const correction = new (loadModule().VoiceCorrection)({
@@ -393,7 +400,7 @@ describe('voice correction preview and acceptance', () => {
     h.observe('原文');
     h.correction.end(h.owner, '原文');
     await vi.advanceTimersByTimeAsync(0);
-    expect(h.getContext.mock.calls[0][0]).toBe(h.owner.agentId);
+    expect(h.getContext.mock.calls[0][0]).toBe(h.owner.sessionKey);
     expect(h.$('voiceCorrectionPanel').hidden).toBe(false);
     expect((h.request.mock.calls[0] as any)[2].signal.aborted).toBe(false);
     h.requests[0].resolve({corrected: '修正'});
@@ -440,29 +447,29 @@ describe('voice correction preview and acceptance', () => {
 const appSource = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 function navigationHarness(h: ReturnType<typeof harness>) {
   const navigation = deferred(),
-    selectAgent = vi.fn(async () => {});
-  const postAgent = vi.fn(() => {
+    selectSession = vi.fn(async () => {});
+  const postSession = vi.fn(() => {
     expect(h.correction.session).toBeNull();
     return navigation.promise;
   });
-  const state = {agent: {agentId: h.owner.agentId}, voiceCorrection: h.correction};
+  const state = {session: {sessionKey: h.owner.sessionKey}, voiceCorrection: h.correction};
   const cancelSource = appSource.slice(
     appSource.indexOf('  function cancelVoiceRecording('),
-    appSource.indexOf('  function clearAgentSelection(')
+    appSource.indexOf('  function clearSessionSelection(')
   );
   const navigateSource = appSource.slice(
-    appSource.indexOf('  async function navigateAgent('),
+    appSource.indexOf('  async function navigateSession('),
     appSource.indexOf('  const performanceTime =')
   );
-  const {navigateAgent} = runInNewContext(`${cancelSource}\n${navigateSource}\n({navigateAgent})`, {
+  const {navigateSession} = runInNewContext(`${cancelSource}\n${navigateSource}\n({navigateSession})`, {
     state,
     $: h.$,
     clearTimeout,
-    postAgent,
-    selectAgent,
+    postSession,
+    selectSession,
     toast: h.toast
   });
-  return {navigation, selectAgent, postAgent, navigateAgent};
+  return {navigation, selectSession, postSession, navigateSession};
 }
 
 describe('a correction written while an @mention is open', () => {
@@ -502,9 +509,11 @@ describe('same-Agent branch navigation invalidates voice correction', () => {
         h.requests[0].resolve({corrected: '原分支的候选'});
         await vi.advanceTimersByTimeAsync(0);
       }
-      const {navigateAgent, navigation, selectAgent, postAgent} = navigationHarness(h);
-      const done = navigateAgent('other-branch-entry');
-      expect(postAgent).toHaveBeenCalledWith(h.owner.agentId, '/navigate', {entryId: 'other-branch-entry'});
+      const {navigateSession, navigation, selectSession, postSession} = navigationHarness(h);
+      const done = navigateSession('other-branch-entry');
+      expect(postSession).toHaveBeenCalledWith(h.owner.sessionKey, '/navigate', {
+        entryId: 'other-branch-entry'
+      });
       expect(h.$('voiceCorrectionPanel').hidden).toBe(true);
       if (phase === 'context') {
         expect(h.getContext.mock.calls[0][1].signal!.aborted).toBe(true);
@@ -522,7 +531,7 @@ describe('same-Agent branch navigation invalidates voice correction', () => {
       // A correction written before navigating stays, like any other text in the composer.
       expect(h.input.value).toBe(phase === 'ready' ? '已有草稿 原分支的候选' : '已有草稿 原分支的原文');
       expect(h.onWrite).toHaveBeenCalledTimes(phase === 'ready' ? 1 : 0);
-      expect(selectAgent).toHaveBeenCalledWith({agentId: h.owner.agentId});
+      expect(selectSession).toHaveBeenCalledWith({sessionKey: h.owner.sessionKey});
       if (phase === 'context') expect(h.request).not.toHaveBeenCalled();
     }
   );
@@ -531,8 +540,8 @@ describe('same-Agent branch navigation invalidates voice correction', () => {
     const h = harness();
     h.observe('保留的原文');
     h.correction.end(h.owner, '保留的原文');
-    const {navigateAgent, navigation} = navigationHarness(h);
-    const done = navigateAgent('invalid-entry');
+    const {navigateSession, navigation} = navigationHarness(h);
+    const done = navigateSession('invalid-entry');
     navigation.reject(Error('Navigation failed'));
     await expect(done).rejects.toThrow('Navigation failed');
     h.requests[0].resolve({corrected: '迟到的旧候选'});

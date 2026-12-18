@@ -4,7 +4,7 @@ import {runInNewContext} from 'node:vm';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const createSource = source.slice(
-  source.indexOf('  async function createAgent('),
+  source.indexOf('  async function createSession('),
   source.indexOf('  const templateModeText')
 );
 const terminalSource = source.slice(
@@ -12,7 +12,7 @@ const terminalSource = source.slice(
   source.indexOf('  async function closeTerminal(')
 );
 const menuSource = source.slice(
-  source.indexOf('  let agentContextTarget = null;'),
+  source.indexOf('  let sessionContextTarget = null;'),
   source.indexOf('  async function bindKeyboard(')
 );
 const backendState = (() => {
@@ -22,7 +22,7 @@ const backendState = (() => {
 })();
 const previewSource = source.slice(
   source.indexOf('  function promptPreviewBox('),
-  source.indexOf('  async function showAgentSystemPrompt()')
+  source.indexOf('  async function showSessionSystemPrompt()')
 );
 
 class Element {
@@ -103,7 +103,7 @@ async function setup(
       requests.push({backend, url});
       if (url.startsWith('/api/v1/agent-templates'))
         return Promise.resolve(options.templates || {templates: []});
-      if (url.startsWith('/api/v1/agents/models?'))
+      if (url.startsWith('/api/v1/models?'))
         return ++modelCalls === 1
           ? Promise.resolve(options.catalog || {models: []})
           : options.modelRefresh || Promise.resolve(options.catalog || {models: []});
@@ -124,24 +124,24 @@ async function setup(
     },
     postBackend: async (backend: string, _path: string, body: object) => {
       created = {backend, ...body};
-      return {agentId: 'new-agent'};
+      return {sessionKey: 'new-session'};
     },
     localStorage: {getItem: () => null, setItem: () => {}},
-    stampNewItem: (_backend: string, agent: unknown) => agent,
+    stampNewItem: (_backend: string, session: unknown) => session,
     autoBindNewSession: () => null,
-    refreshAgents: async () => {},
-    selectAgent: async () => {},
+    refreshSessions: async () => {},
+    selectSession: async () => {},
     backendOf: (id: string) => options.beside?.backends.find((backend: any) => backend.id === id),
     matchWorkspace: backendState.matchWorkspace,
     clean: backendState.normalizePath,
     relativeTo: (file: string, dir: string) => (file === dir ? '.' : file.slice(dir.length + 1))
   };
-  const {createAgent, createAgentBeside} = runInNewContext(
-    `${createSource}\n${previewSource}\n({createAgent, createAgentBeside})`,
+  const {createSession, createSessionBeside} = runInNewContext(
+    `${createSource}\n${previewSource}\n({createSession, createSessionBeside})`,
     context,
     {filename: 'web/app.js'}
   );
-  await (options.beside ? createAgentBeside(options.beside.item) : createAgent());
+  await (options.beside ? createSessionBeside(options.beside.item) : createSession());
   const box = dialog.children.find(child => child.className === 'prompt-preview')!;
   const modelSelect = dialog.children.find(child => child.textContent === '模型')?.children[0];
   const crossAgent = dialog.children.find(child => child.className === 'toggle-row')?.children[0];
@@ -307,16 +307,16 @@ describe("new Terminal in a Session's directory", () => {
     });
     const event = {preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 20, clientY: 20};
 
-    showItemContextMenu(event, 'agent', {agentId: 'a1', workspaceId: 'w1', status: 'idle'});
-    expect(getNode('menuNewAgentHere').hidden).toBe(false);
+    showItemContextMenu(event, 'session', {sessionKey: 'a1', workspaceId: 'w1', status: 'idle'});
+    expect(getNode('menuNewSessionHere').hidden).toBe(false);
     expect(getNode('menuNewTerminalHere').hidden).toBe(false);
 
-    showItemContextMenu(event, 'agent', {agentId: 's1', status: 'idle'});
-    expect(getNode('menuNewAgentHere').hidden).toBe(true);
+    showItemContextMenu(event, 'session', {sessionKey: 's1', status: 'idle'});
+    expect(getNode('menuNewSessionHere').hidden).toBe(true);
     expect(getNode('menuNewTerminalHere').hidden).toBe(true);
 
     showItemContextMenu(event, 'terminal', {terminalId: 't1', status: 'running'});
-    expect(getNode('menuNewAgentHere').hidden).toBe(false);
+    expect(getNode('menuNewSessionHere').hidden).toBe(false);
     expect(getNode('menuNewTerminalHere').hidden).toBe(false);
     expect(getNode('menuCrossAgent').hidden).toBe(true);
   });
@@ -339,10 +339,15 @@ describe("new Terminal in a Session's directory", () => {
       sessionKeyboard: {getBinding: () => null, getBindings: () => []}
     });
     const event = {preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 20, clientY: 20};
-    showItemContextMenu(event, 'agent', {agentId: 'a1', workspaceId: 'w1', status: 'streaming'});
+    showItemContextMenu(event, 'session', {sessionKey: 'a1', workspaceId: 'w1', status: 'streaming'});
     expect(getNode('menuCrossAgent')).toMatchObject({hidden: false, textContent: '开启跨 Agent 通信'});
     expect(getNode('menuCrossAgent').disabled).toBe(false);
-    showItemContextMenu(event, 'agent', {agentId: 'a1', workspaceId: 'w1', status: 'idle', crossAgent: true});
+    showItemContextMenu(event, 'session', {
+      sessionKey: 'a1',
+      workspaceId: 'w1',
+      status: 'idle',
+      crossAgent: true
+    });
     expect(getNode('menuCrossAgent').textContent).toBe('关闭跨 Agent 通信');
   });
 });

@@ -30,7 +30,7 @@ async function twoTurnSession() {
     subscribe: () => () => {},
     bindExtensions: async () => {}
   };
-  const backend = await SdkBackend.fromSession(session as any, 'agent-a', dir);
+  const backend = await SdkBackend.fromSession(session as any, dir);
   return {backend, manager, dir, first, second, sourceFile: manager.getSessionFile()!};
 }
 

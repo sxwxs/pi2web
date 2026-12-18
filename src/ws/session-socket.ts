@@ -11,8 +11,8 @@ import type {ScheduleManager} from '../schedules.js';
 import type {UnseenResults} from '../unseen-results.js';
 import type {AgentCallService} from '../agent-calls/service.js';
 
-export type AgentSocketContext = {
-  agents: Sessions;
+export type SessionSocketContext = {
+  sessions: Sessions;
   drafts: DraftHub;
   watchHub?: WatchHub;
   schedules?: ScheduleManager;
@@ -27,11 +27,11 @@ export type AgentSocketContext = {
   clients: Set<WebSocket>;
 };
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /**
- * Events every client sees for every Agent: what it is doing, not what it produced.
- * Transcript content reaches only clients viewing the Agent (`focus`), as timeline items.
+ * Events every client sees for every session: what it is doing, not what it produced.
+ * Transcript content reaches only clients viewing the session (`focus`), as timeline items.
  */
 const OVERVIEW_EVENTS = new Set([
   'agent_start',
@@ -41,8 +41,8 @@ const OVERVIEW_EVENTS = new Set([
   'queue_update',
   'safe_pause',
   'session_info_changed',
-  'agent_unloaded',
-  'agent_loaded',
+  'session_unloaded',
+  'session_loaded',
   'cross_agent_changed',
   'auto_retry_start',
   'auto_retry_end',
@@ -63,14 +63,14 @@ const BATCH_WINDOW_MS = 100;
 
 /**
  * Serves `/api/v1/ws`.
- * - `subscribe_all`: the state of every Agent, then their overview events.
- * - `focus {agentId, limit}`: a snapshot of the Agent being viewed (newest timeline page, streamed
+ * - `subscribe_all`: the state of every session, then their overview events.
+ * - `focus {sessionId, limit}`: a snapshot of the session being viewed (newest timeline page, streamed
  *   text, dialogs), then in order on this socket: streamed text, appended items, user shell output.
  * - `watch`/`unwatch {toolCallId}`: output of a running tool the client has expanded.
  * Nothing is replayed: on (re)connect a client gets current state again. HTTP serves only what
  * never changes: older timeline pages and item bodies.
  */
-export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
+export function handleSessionSocket(ctx: SessionSocketContext, ws: WebSocket) {
   ctx.clients.add(ws);
   /** Owner identity for the call this socket answers. */
   const socketId = randomUUID();
@@ -80,13 +80,13 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
   const watched = new Set<string>();
   // Providers emit one delta per token, and tools report their whole output so far on every update.
   // Both wait for a short window: adjacent deltas merge, and only a tool's latest output is sent.
-  let pendingDelta: {type: 'delta'; agentId: string; kind: string; delta: string} | undefined,
+  let pendingDelta: {type: 'delta'; sessionId: string; kind: string; delta: string} | undefined,
     batchTimer: ReturnType<typeof setTimeout> | undefined;
-  const pendingOutputs = new Map<string, {agentId: string; output: string}>();
+  const pendingOutputs = new Map<string, {sessionId: string; output: string}>();
   const sendNow = (message: unknown) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 2 * 1024 * 1024) {
-      ws.close(1013, 'Agent client is too slow');
+      ws.close(1013, 'Client is too slow');
       return;
     }
     ws.send(JSON.stringify(message));
@@ -99,8 +99,8 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
       pendingDelta = undefined;
       sendNow(message);
     }
-    for (const [toolCallId, {agentId, output}] of pendingOutputs)
-      if (watched.has(toolCallId)) sendNow({type: 'tool_output', agentId, toolCallId, output});
+    for (const [toolCallId, {sessionId, output}] of pendingOutputs)
+      if (watched.has(toolCallId)) sendNow({type: 'tool_output', sessionId, toolCallId, output});
     pendingOutputs.clear();
   };
   const scheduleBatch = () => {
@@ -113,7 +113,7 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
       sendNow(message);
       return;
     }
-    if (pendingDelta && pendingDelta.agentId === message.agentId && pendingDelta.kind === message.kind)
+    if (pendingDelta && pendingDelta.sessionId === message.sessionId && pendingDelta.kind === message.kind)
       pendingDelta.delta += message.delta;
     else {
       flushBatch();
@@ -121,20 +121,20 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
     }
     scheduleBatch();
   };
-  const forwardDetail = (agentId: string, message: DetailMessage) => {
+  const forwardDetail = (sessionId: string, message: DetailMessage) => {
     if (message.type === 'tool_output') {
       if (!watched.has(message.toolCallId)) return;
-      pendingOutputs.set(message.toolCallId, {agentId, output: message.output});
+      pendingOutputs.set(message.toolCallId, {sessionId, output: message.output});
       scheduleBatch();
     } else if (message.type === 'event')
       send({
-        type: 'agent_event',
-        agentId,
+        type: 'session_event',
+        sessionId,
         timestamp: Date.now(),
-        status: ctx.agents.get(agentId).record.status,
+        status: ctx.sessions.get(sessionId).record.status,
         event: message.event
       });
-    else send({...message, agentId});
+    else send({...message, sessionId});
   };
   let focusRequest = 0;
   const unfocus = () => {
@@ -145,17 +145,17 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
     watched.clear();
     pendingOutputs.clear();
   };
-  const unsubscribeVoice = ctx.voice?.subscribe((agentId, event) => {
-    if (subscriptions.has('*')) send({type: 'voice_event', agentId, event});
+  const unsubscribeVoice = ctx.voice?.subscribe((sessionId, event) => {
+    if (subscriptions.has('*')) send({type: 'voice_event', sessionId, event});
   });
-  const unsubscribeNamer = ctx.sessionNamer?.subscribe((agentId, event) => {
-    if (subscriptions.has('*')) send({type: 'session_namer_event', agentId, event});
+  const unsubscribeNamer = ctx.sessionNamer?.subscribe((sessionId, event) => {
+    if (subscriptions.has('*')) send({type: 'session_namer_event', sessionId, event});
   });
-  const unsubscribeFollowUp = ctx.followUp?.subscribe((agentId, advice) => {
-    if (subscriptions.has('*')) send({type: 'follow_up_advice', agentId, advice});
+  const unsubscribeFollowUp = ctx.followUp?.subscribe((sessionId, advice) => {
+    if (subscriptions.has('*')) send({type: 'follow_up_advice', sessionId, advice});
   });
-  const unsubscribeUnseen = ctx.unseen?.subscribe((agentId, result) => {
-    if (subscriptions.has('*')) send({type: 'result_unseen', agentId, result});
+  const unsubscribeUnseen = ctx.unseen?.subscribe((sessionId, result) => {
+    if (subscriptions.has('*')) send({type: 'result_unseen', sessionId, result});
   });
   const unsubscribeCalls = ctx.calls?.subscribe(change => {
     if (change.type === 'queue') {
@@ -163,8 +163,8 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
     } else if (change.owner === socketId)
       send({type: 'call_event', callId: change.callId, event: change.event});
   });
-  const unsubscribeWatches = ctx.watchHub?.subscribe((agentId, watches) => {
-    if (subscriptions.has('*')) send({type: 'agent_watches', agentId, watches});
+  const unsubscribeWatches = ctx.watchHub?.subscribe((sessionId, watches) => {
+    if (subscriptions.has('*')) send({type: 'session_watches', sessionId, watches});
   });
   const unsubscribeSchedules = ctx.schedules?.subscribe(event => {
     if (subscriptions.has('*')) send({type: 'schedule_event', event});
@@ -203,11 +203,11 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
           ctx.drafts.ack(String(m.id ?? ''));
           return;
         }
-        // The client showed the Agent's session: the result it showed (settledAt) is no longer new on any
-        // device. A newer one that finished while this message was under way stays unseen.
+        // The client showed the session: the result it showed (settledAt) is no longer new on any device.
+        // A newer one that finished while this message was under way stays unseen.
         if (m.type === 'mark_seen') {
           ctx.unseen?.markSeen(
-            String(m.agentId ?? ''),
+            String(m.sessionId ?? ''),
             Number.isFinite(m.settledAt) ? Number(m.settledAt) : undefined
           );
           return;
@@ -215,30 +215,30 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
         if (m.type === 'subscribe_all') {
           subscriptions.get('*')?.();
           // State first: events that follow are then always newer than what the client holds.
-          const agents = ctx.agents.list();
-          for (const agent of agents)
+          const sessions = ctx.sessions.list();
+          for (const session of sessions)
             send({
-              type: 'agent_state',
-              agentId: agent.agentId,
-              state: ctx.agents.snapshotState(agent.agentId)
+              type: 'session_state',
+              sessionId: session.sessionId,
+              state: ctx.sessions.snapshotState(session.sessionId)
             });
-          // After every agent_state, which makes a client drop advice it held for that Agent.
-          const known = new Set(agents.map(agent => agent.agentId));
-          for (const [agentId, advice] of ctx.followUp?.all() ?? [])
-            if (known.has(agentId)) send({type: 'follow_up_advice', agentId, advice});
-          for (const [agentId, result] of ctx.unseen?.all() ?? [])
-            if (known.has(agentId)) send({type: 'result_unseen', agentId, result});
+          // After every session_state, which makes a client drop advice it held for that session.
+          const known = new Set(sessions.map(session => session.sessionId));
+          for (const [sessionId, advice] of ctx.followUp?.all() ?? [])
+            if (known.has(sessionId)) send({type: 'follow_up_advice', sessionId, advice});
+          for (const [sessionId, result] of ctx.unseen?.all() ?? [])
+            if (known.has(sessionId)) send({type: 'result_unseen', sessionId, result});
           // `replay`: calls that were already waiting, which a client should not announce again.
           if (ctx.calls) send({type: 'call_queue', calls: ctx.calls.views(socketId), replay: true});
-          for (const [agentId, watches] of ctx.watchHub?.all() ?? [])
-            if (known.has(agentId)) send({type: 'agent_watches', agentId, watches});
+          for (const [sessionId, watches] of ctx.watchHub?.all() ?? [])
+            if (known.has(sessionId)) send({type: 'session_watches', sessionId, watches});
           subscriptions.set(
             '*',
-            ctx.agents.subscribeAll((agentId, e) => {
+            ctx.sessions.subscribeAll((sessionId, e) => {
               if (OVERVIEW_EVENTS.has(e.event.type))
                 send({
-                  type: 'agent_event',
-                  agentId,
+                  type: 'session_event',
+                  sessionId,
                   timestamp: e.timestamp,
                   status: e.status,
                   event: e.event
@@ -251,25 +251,29 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
         }
         if (m.type === 'focus') {
           unfocus();
-          if (m.agentId === null || m.agentId === undefined) return;
-          const agentId = String(m.agentId),
+          if (m.sessionId === null || m.sessionId === undefined) return;
+          const sessionId = String(m.sessionId),
             request = focusRequest;
           // Messages emitted while the snapshot is being sent wait for it; they are all newer.
           let held: DetailMessage[] | undefined = [];
-          const focus = await ctx.agents
-            .focus(agentId, message => (held ? held.push(message) : forwardDetail(agentId, message)), m.limit)
+          const focus = await ctx.sessions
+            .focus(
+              sessionId,
+              message => (held ? held.push(message) : forwardDetail(sessionId, message)),
+              m.limit
+            )
             .catch(error => {
               if (request === focusRequest)
-                send({type: 'focus_error', agentId, error: {code: error.code, message: error.message}});
+                send({type: 'focus_error', sessionId, error: {code: error.code, message: error.message}});
             });
           if (!focus) return;
           if (request !== focusRequest) return focus.unsubscribe(); // Focus moved on while loading.
-          focused = agentId;
+          focused = sessionId;
           subscriptions.set('focus', focus.unsubscribe);
-          send({type: 'focus_state', agentId, ...focus.snapshot});
+          send({type: 'focus_state', ...focus.snapshot, sessionId});
           const pending = held;
           held = undefined;
-          for (const message of pending) forwardDetail(agentId, message);
+          for (const message of pending) forwardDetail(sessionId, message);
           return;
         }
         if (m.type === 'watch' || m.type === 'unwatch') {
@@ -279,18 +283,19 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
             pendingOutputs.delete(toolCallId);
           } else if (focused && toolCallId) {
             watched.add(toolCallId);
-            const output = ctx.agents.toolOutput(focused, toolCallId);
-            if (output !== undefined) send({type: 'tool_output', agentId: focused, toolCallId, output});
+            const output = ctx.sessions.toolOutput(focused, toolCallId);
+            if (output !== undefined) send({type: 'tool_output', sessionId: focused, toolCallId, output});
           }
           return;
         }
         if (['prompt', 'steer', 'follow-up', 'abort'].includes(m.type)) {
+          const sessionId = String(m.sessionId ?? '');
           if (m.type !== 'abort') {
             ctx.recordPrompt?.(String(m.message ?? ''));
-            ctx.voice?.recordUserPrompt(m.agentId, String(m.message ?? ''));
-            ctx.sessionNamer?.recordUserPrompt(m.agentId, String(m.message ?? ''));
+            ctx.voice?.recordUserPrompt(sessionId, String(m.message ?? ''));
+            ctx.sessionNamer?.recordUserPrompt(sessionId, String(m.message ?? ''));
           }
-          const disposition = await ctx.agents.submitCommand(m.agentId, m.type, m.message);
+          const disposition = await ctx.sessions.submitCommand(sessionId, m.type, m.message);
           send({type: 'command_result', requestId: m.requestId, success: true, disposition});
           return;
         }
@@ -298,7 +303,7 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
           const calls = ctx.calls,
             callId = String(m.callId ?? '');
           let data: unknown;
-          if (m.type === 'call_request') data = await calls.request(String(m.agentId ?? ''), socketId);
+          if (m.type === 'call_request') data = await calls.request(String(m.sessionId ?? ''), socketId);
           else if (m.type === 'call_answer') await calls.answer(callId, socketId);
           else if (m.type === 'call_decline') calls.decline(callId);
           else if (m.type === 'call_hangup') await calls.hangup(callId, socketId);
@@ -313,7 +318,7 @@ export function handleSessionSocket(ctx: AgentSocketContext, ws: WebSocket) {
             type: 'command_result',
             requestId: m.requestId,
             success: true,
-            queue: await ctx.agents.clearQueue(m.agentId)
+            queue: await ctx.sessions.clearQueue(String(m.sessionId ?? ''))
           });
           return;
         }

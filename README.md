@@ -52,10 +52,10 @@ pi2web --host 0.0.0.0 --no-auth --allow-insecure-no-auth
 
 连接多个 backend 时：
 
-- Workspace 与 Session（Agent 和 Terminal）列表默认聚合展示所有 backend 的内容；侧栏顶部的过滤器可以只看某个 backend。
+- Workspace 与 Session、Terminal 列表默认聚合展示所有 backend 的内容；侧栏顶部的过滤器可以只看某个 backend。
 - 连接多个 backend 时，每个 Session 会显示一个短名称标签，标明它来自哪个 backend；Workspace 名称也会带上前缀。
 - 六键 Session 键盘在一个页面内统一绑定到任意 backend 的 Session；按键绑定和键盘灯光按 `backend + Session` 唯一标识，不会混淆。
-- 新建 Agent / Terminal / 打开文件等操作都会路由到所选 Workspace 所属的 backend。
+- 新建 Session / Terminal / 打开文件等操作都会路由到所选 Workspace 所属的 backend。
 - 选中某个 Session 时，文件浏览器会跟着切换到**同一个 backend** 下包含该 Session 工作目录的 Workspace。两台机器上可能存在同名路径，不跟随就会把 A 机器的路径 `@` 进发往 B 的 prompt。
 - 配置页中的 MailDispatch 设置属于当前主 Backend（连接列表中第一个已连接项）；主 Backend 变化时页面会重新读取设置，不会把一台服务器的值写到另一台。
 
@@ -82,7 +82,7 @@ pi2web \
 - 是否包含 Agent 最终回复。
 - 是否包含 Session 名称和工作路径。
 
-如果后两项都关闭，邮件正文只说明一个或多个 Agent 任务已经完成。邮件设置保存在 Remote Pi 的 SQLite 元数据数据库中，对所有浏览器客户端和 Agent 生效，服务重启后继续保留。
+如果后两项都关闭，邮件正文只说明一个或多个 Session 的任务已经完成。邮件设置保存在 Remote Pi 的 SQLite 元数据数据库中，对所有浏览器客户端和 Session 生效，服务重启后继续保留。
 
 ## 本地语音摘要与语音输入（实验性）
 
@@ -108,20 +108,20 @@ pi2web \
 
 - Pi 发出 `agent_settled` 后，Remote Pi 取得最后一条 Assistant 文本，移除代码块、长链接和 Markdown，再限制摘要输入长度。
 - 摘要 LLM 使用流式 Chat Completions；Remote Pi 在完整句子出现后立即调用流式 TTS，因此无需等待整段摘要完成。
-- Web UI 中点击“启用语音”后，会播放服务端推送的 PCM16 或 MP3 音频；新的 Agent 运行会取消该 Agent 尚未完成的播报。
+- Web UI 中点击“启用语音”后，会播放服务端推送的 PCM16 或 MP3 音频；Session 的新一轮运行会取消它尚未完成的播报。
 - 多个 Session 接近同时完成时，语音摘要会进入全局队列依次播放，不会重叠；有 Session 名称时以“会话{name}已完成：”开头。
 - 只有配置 `--voice-stt-model`，或在 Web UI「配置 → 语音输入」开启 Sotto 时，才显示麦克风按钮；识别文字只插入输入框，不会自动发送。
 - API key 通过 `--voice-api-key-env` 和 `--voice-summary-api-key-env` 指定环境变量名，避免把密钥放入命令行参数。
 
-语音流目前通过已认证的 Agent WebSocket 发送，只会实时投递，不写入 Session 或事件 replay。浏览器麦克风通常要求 HTTPS 安全上下文（`localhost` 例外）。
+语音流目前通过已认证的 Session WebSocket 发送，只会实时投递，不写入 Session 或事件 replay。浏览器麦克风通常要求 HTTPS 安全上下文（`localhost` 例外）。
 
 ### 使用本机 Sotto 进行语音输入（无需另一份 STT 模型）
 
 先在**与 pi2web Backend 同一台机器**启动支持 `/api/capabilities` 和 `/api/transcribe` 的 Sotto Web 版本，再在 pi2web 网页「配置 → 语音输入」勾选「启用 Sotto 语音识别」并保存。默认 endpoint 为 `http://127.0.0.1:8766`，指的是 **Backend 所在机器**，不是访问网页的手机或电脑；服务端只允许配置 IPv4 回环 HTTP 地址，不允许指向公网。启用时会探测 endpoint，不可用则不会保存开启状态。设置保存在 pi2web 的数据目录，所有使用该 Backend 的网页共享；默认关闭，不配语音识别时麦克风按钮保持隐藏。
 
-浏览器点击麦克风后持续采集单声道 float32 PCM，经 pi2web 已认证的 Agent WebSocket 转发至本机 Sotto；Sotto 持续返回 **partial/final**，网页边说边更新输入框；再次点击停止并定稿，**不会自动发送给 Agent**。切到 Terminal 等其他视图时录音继续；连续 1 分钟没有新的识别文字会自动停止并保留已识别内容。Sotto 复用已加载的 ASR（首次请求才加载一次），使用独立本机 WS 端口（默认 `8768`，即 Web 端口 +2），不对外开放。浏览器需支持安全上下文、Web Audio、麦克风权限；`Alt+Shift+V` 可启停。Sotto 的 ASR 实时测试运行时不能并用实时输入，普通监听可并存但共享同一个识别器。原有 `--voice-*` 语音摘要和 STT 功能保持独立；不要同时配置另一套 STT 模型，除非确实需要第二个识别服务。
+浏览器点击麦克风后持续采集单声道 float32 PCM，经 pi2web 已认证的 Session WebSocket 转发至本机 Sotto；Sotto 持续返回 **partial/final**，网页边说边更新输入框；再次点击停止并定稿，**不会自动发送给 Session**。切到 Terminal 等其他视图时录音继续；连续 1 分钟没有新的识别文字会自动停止并保留已识别内容。Sotto 复用已加载的 ASR（首次请求才加载一次），使用独立本机 WS 端口（默认 `8768`，即 Web 端口 +2），不对外开放。浏览器需支持安全上下文、Web Audio、麦克风权限；`Alt+Shift+V` 可启停。Sotto 的 ASR 实时测试运行时不能并用实时输入，普通监听可并存但共享同一个识别器。原有 `--voice-*` 语音摘要和 STT 功能保持独立；不要同时配置另一套 STT 模型，除非确实需要第二个识别服务。
 
-实时听写采用**点击开始、再次点击停止**：停顿只用于分句定稿，不会结束录音，也没有固定一分钟的录音上限。停止时先发送 Worklet 中尚未发送的尾部音频，再等待最终结果。切换 Agent 或归档录音所属 Agent 会取消录音，切到 Terminal 则继续；关闭 Sotto 或修改其服务地址会结束该 Backend 所有网页已经建立的实时语音连接，当前网页尚在启动的采集也会取消。停止已有录音不受“能否开始新录音”的条件限制；连接、麦克风或音频积压异常会停止并提示原因。代理仍限制单帧大小及发送积压，连续 30 秒没有收到音频帧会报错关闭连接（静音也会产生音频帧，因此不是“静音超时”）。启动中再次点击可取消；后台运行时请留意浏览器的麦克风指示并主动停止录音。
+实时听写采用**点击开始、再次点击停止**：停顿只用于分句定稿，不会结束录音，也没有固定一分钟的录音上限。停止时先发送 Worklet 中尚未发送的尾部音频，再等待最终结果。切换 Session 或归档录音所属 Session 会取消录音，切到 Terminal 则继续；关闭 Sotto 或修改其服务地址会结束该 Backend 所有网页已经建立的实时语音连接，当前网页尚在启动的采集也会取消。停止已有录音不受“能否开始新录音”的条件限制；连接、麦克风或音频积压异常会停止并提示原因。代理仍限制单帧大小及发送积压，连续 30 秒没有收到音频帧会报错关闭连接（静音也会产生音频帧，因此不是“静音超时”）。启动中再次点击可取消；后台运行时请留意浏览器的麦克风指示并主动停止录音。
 
 ### 可选的语音识别模型纠错
 
@@ -130,11 +130,11 @@ pi2web \
 - 实时 Sotto 听写在识别文字停止变化约 **2 秒** 后自动校对；停止录音并收到最终结果时立即检查最新文字。如果最新文字已经校对或正在校对，不重复调用。普通录音识别完成后、外部听写写入当前输入框后也会校对。一个输入框同一时间只由一个语音来源负责纠错：录音或普通转写尚未结束时，外部草稿照常写入并确认接收，但不抢占纠错预览，也不排队补做纠错。
 - 录音停止后，修正结果**直接替换输入框中本次听写的文字**，不影响其他草稿，光标留在原处，也**不会自动发送**；录音中只预览。输入框上方用**逐字 diff** 标出改动（删除线是原始识别，高亮是修正），「恢复原文」/「采用修正」在两者间切换，「重新纠错」再次调用并写入新结果，「关闭」只收起面板。等待模型时显示已等待的秒数。改动太多（超过 1000 处字符编辑）时整段显示为替换。
 - 修正只写入仍是听写原样的位置。结果返回前你已改动这段文字（或它前面的内容）时不会写入，按钮改为「追加修正」，不会覆盖现有内容；写入后又改动了这段文字，就不再能恢复原文。新识别文字、关闭候选、发送或修改纠错设置会使旧请求失效，迟到的结果不会覆盖新候选。
-- 输入框由所有 Agent 共用，所以**切换 Agent 不会打断听写和纠错**：录音继续写入输入框，普通转写和纠错请求在后台继续，面板留在输入框上方，结果按上面的规则写入，「重新纠错」等按钮照常可用。纠错读取的上下文仍是开始听写时所在的 Agent。语音输入只依赖本机 Backend：只有它断开才会取消录音、转写和纠错；远端 Agent 所在的 Backend 断开时照常继续，只是读不到上下文而退回无上下文纠错。在当前 Agent 内执行 Undo 会取消录音、待返回的普通转写和纠错预览；已定稿的听写文字保留，回退到用户消息时仍按原有规则恢复该消息。已知限制：听写记的是插入位置，如果还没识别出文字时有功能在它前面写入文字（例如 Fork 或切回会话时放回消息），后续识别文字可能插在旧位置，需要手动调整；已有识别文字时则会停止听写并提示。
+- 输入框由所有 Session 共用，所以**切换 Session 不会打断听写和纠错**：录音继续写入输入框，普通转写和纠错请求在后台继续，面板留在输入框上方，结果按上面的规则写入，「重新纠错」等按钮照常可用。纠错读取的上下文仍是开始听写时所在的 Session。语音输入只依赖本机 Backend：只有它断开才会取消录音、转写和纠错；远端 Session 所在的 Backend 断开时照常继续，只是读不到上下文而退回无上下文纠错。在当前 Session 内执行 Undo 会取消录音、待返回的普通转写和纠错预览；已定稿的听写文字保留，回退到用户消息时仍按原有规则恢复该消息。已知限制：听写记的是插入位置，如果还没识别出文字时有功能在它前面写入文字（例如 Fork 或切回会话时放回消息），后续识别文字可能插在旧位置，需要手动调整；已有识别文字时则会停止听写并提示。
 - 设置不在页面之间即时推送：其他标签页、设备或 API 修改后，本页需刷新网页或重新打开配置，才能同步最新设置。同步时只有设置确实变化才使旧预览失效（已写入输入框的修正保留，只是不能再一键恢复原文）；重新打开配置但设置未变，面板保持不变。
 - **「结合会话上下文」是独立的隐私开关，默认关闭**；关闭时只把识别文字发给纠错模型，不读取或发送会话上下文。服务端也会按开关过滤，浏览器的旧配置或手动附带的 `context` 不会绕过关闭状态。
-- 开启上下文后，只取开始听写时所选 Agent **当前会话分支**的首条用户消息、最近用户消息和最近完整 AI 回复的正文，分别最多 **2000 / 2000 / 4000 字符**（合计最多 8000），保留首尾并截断中间；首条与最近用户消息相同时不重复发送。AI 回复因输出上限中断、错误或取消时不作为完整回复，改取上一条完整回复（没有则省略）。**工具调用、工具结果、日志、thinking、系统提示词、压缩/分支摘要、图片与消息元数据均不发送**。上下文只用于消歧、辨认技术名词和指代，不能补写需求或改变原意。
-- 纠错始终由本机 Backend 调用配置的模型；选择远端 Agent 且允许上下文时，网页只从远端取得上述已筛选、截断的正文，再经本机 Backend 发给纠错模型，不下载完整会话历史。没有可用消息时只纠正识别文字；上下文读取失败或超过 5 秒也会退回无上下文纠错，并在预览中提示。
+- 开启上下文后，只取开始听写时所选 Session **当前会话分支**的首条用户消息、最近用户消息和最近完整 AI 回复的正文，分别最多 **2000 / 2000 / 4000 字符**（合计最多 8000），保留首尾并截断中间；首条与最近用户消息相同时不重复发送。AI 回复因输出上限中断、错误或取消时不作为完整回复，改取上一条完整回复（没有则省略）。**工具调用、工具结果、日志、thinking、系统提示词、压缩/分支摘要、图片与消息元数据均不发送**。上下文只用于消歧、辨认技术名词和指代，不能补写需求或改变原意。
+- 纠错始终由本机 Backend 调用配置的模型；选择远端 Session 且允许上下文时，网页只从远端取得上述已筛选、截断的正文，再经本机 Backend 发给纠错模型，不下载完整会话历史。没有可用消息时只纠正识别文字；上下文读取失败或超过 5 秒也会退回无上下文纠错，并在预览中提示。
 - 模型保守修正同音字、错字、标点与口头重复，不猜测不确定的技术名词，不发送音频。每次模型请求超时为 60 秒；失败时保留输入框现有文字，可重试或手动编辑。
 
 ### Edge TTS（仅语音合成）
@@ -179,11 +179,11 @@ pi2web \
 --session-name-max-output-tokens <n> 命名输出 token 上限（默认 2000，推理模型需要较大预算）
 ```
 
-命名失败不会影响 Agent，本次失败会通过 WebSocket 的 `session_namer_event`（`session_name_error`）上报。`GET /api/v1/system/status` 的 `sessionNamingEnabled` 可以确认是否开启。
+命名失败不会影响 Session，本次失败会通过 WebSocket 的 `session_namer_event`（`session_name_error`）上报。`GET /api/v1/system/status` 的 `sessionNamingEnabled` 可以确认是否开启。
 
 ## 会话结束后的跟进建议
 
-默认关闭，在「配置 → 会话结束后的跟进建议」中开启。设置保存在当前选中 Agent 所属的 Backend（未选中时为主 Backend），对它的所有 Agent 生效。需要一个同时提供两个接口的 OpenAI 兼容服务：
+默认关闭，在「配置 → 会话结束后的跟进建议」中开启。设置保存在当前选中 Session 所属的 Backend（未选中时为主 Backend），对它的所有 Session 生效。需要一个同时提供两个接口的 OpenAI 兼容服务：
 
 - 判断模型：`POST /v1/decisions`（[OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions)），默认 `gpt-6-luna-decisions`。
 - 草拟模型：`POST /v1/chat/completions`，默认 `gpt-6.1-terra`。
@@ -197,35 +197,35 @@ pi2web \
 
 「需要你回复」时，匹配概率不低于 50% 的模板作为建议；都不匹配才调用草拟模型写一条回复（看不出来的信息会用「【待填：…】」占位）。结果显示在输入框上方（可「填入」「发送」或忽略）和会话列表的图标里：✅ 已完成、▶️ 可直接继续、💬 需要你回复、🤔 判断中。**任何建议都不会自动发送**，包括「AI 可以直接继续」。
 
-被取消、安全暂停、以错误结束的运行不做判断。建议只保存在服务进程内存中，刷新或重连后由 WebSocket（`follow_up_advice`）补发；Agent 开始新一轮、点忽略或关闭功能时撤回。判断或草拟失败只显示在建议栏，不影响 Agent。
+被取消、安全暂停、以错误结束的运行不做判断。建议只保存在服务进程内存中，刷新或重连后由 WebSocket（`follow_up_advice`）补发；Session 开始新一轮、点忽略或关闭功能时撤回。判断或草拟失败只显示在建议栏，不影响 Session。
 
 ## 待查看的结果
 
-Agent 一轮运行正常结束或出错后，如果还没有任何设备打开过这个 Session，侧栏 Session 列表上方的「待查看」就列出它，附最终回复的开头；会话卡片上有蓝点，`n` / `N` 也会跳到它。点一下打开 Session。
+Session 一轮运行正常结束或出错后，如果还没有任何设备打开过它，侧栏 Session 列表上方的「待查看」就列出它，附最终回复的开头；会话卡片上有蓝点，`n` / `N` 也会跳到它。点一下打开 Session。
 
 - 在任意设备上打开这个 Session、对话内容显示出来（选中且页面可见，手机上要进入对话视图；还在加载、加载失败或重连后尚未刷新都不算）即算看过；开始新一轮运行、被你取消或安全暂停的运行、Archive（包括其他 Agent 或定时任务归档）也会清除。「全部已读」清空当前列出的项。
 - 保存在 Backend 的 SQLite（`unseen_results`），服务重启后、手机和电脑之间都一致。定时任务的运行不计入。
-- WebSocket：`result_unseen`（随 `agent_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`，带上所显示结果的 `settledAt`，只清除这一条：消息在路上耽搁时（例如手机短暂断网）新完成的结果不会被一起清掉。
+- WebSocket：`result_unseen`（随 `session_state` 补发，之后实时推送）；客户端显示 Session 时发送 `mark_seen`，带上所显示结果的 `settledAt`，只清除这一条：消息在路上耽搁时（例如手机短暂断网）新完成的结果不会被一起清掉。
 
 ## 跨 Agent 通信
 
-任何 Agent 都可以开启「跨 Agent 通信」：新建时勾选，或随时在 Session 右键菜单中开启 / 关闭，卡片上显示「跨 Agent」标签。开启后它的模型能看到 `pi2web_*` 工具：列出 Workspace、模型和 Agent，搜索、阅读其他 Session，在 Workspace 中新建 code agent、给 Agent 发消息、控制它（改名、换模型、暂停、中止、停止、Archive），等待它完成，以及管理定时任务。
+任何 Session 都可以开启「跨 Agent 通信」：新建时勾选，或随时在 Session 右键菜单中开启 / 关闭，卡片上显示「跨 Agent」标签。开启后它的模型能看到 `pi2web_*` 工具：列出 Workspace 和模型，列出、搜索和阅读其他 Session（也包括没在 pi2web 中打开的 Pi 会话文件），在 Workspace 中新建 Session、给 Session 发消息（没打开的会先打开）、控制它（改名、换模型、暂停、中止、停止、Archive），等待它完成，以及管理定时任务。
 
-- **运行中也能切换**：Pi 在下一次模型请求前向模型声明工具的变化，所以正在运行的 Agent 从下一步起就能用（或不再能用）。卸载中的 Agent 在下次加载时生效。工具的用法说明随工具一起进出 System Prompt（`replace` 模板没有 Pi 的规则段，只剩工具自身的说明）。
-- **完成通知**：发消息或新建 Agent 时可以要求完成后通知；同一 `notifyGroup` 的并行 Agent 全部结束后只唤醒一次，结果以 `[pi2web completion notification]` 推进对话。关闭跨 Agent 通信会取消它正在等待的通知。
-- **防止互相唤醒**：开启了跨 Agent 通信的 Agent 之间不能互相发消息、控制或新建等待（开启前已有的等待仍会通知一次）；它新建的 Agent 都不开启。
-- 以前的「总控 Agent」升级后就是开启了跨 Agent 通信的 Agent（仍在原来的目录，不属于任何 Workspace）；推送给总控的定时任务改为推送给同一个 Agent。
+- **运行中也能切换**：Pi 在下一次模型请求前向模型声明工具的变化，所以正在运行的 Session 从下一步起就能用（或不再能用）。卸载中的 Session 在下次加载时生效。工具的用法说明随工具一起进出 System Prompt（`replace` 模板没有 Pi 的规则段，只剩工具自身的说明）。
+- **完成通知**：发消息或新建 Session 时可以要求完成后通知；同一 `notifyGroup` 的并行 Session 全部结束后只唤醒一次，结果以 `[pi2web completion notification]` 推进对话。关闭跨 Agent 通信会取消它正在等待的通知。
+- **防止互相唤醒**：开启了跨 Agent 通信的 Session 之间不能互相发消息、控制或新建等待（开启前已有的等待仍会通知一次）；它新建的 Session 都不开启。
+- 以前的「总控 Agent」升级后是普通 Session（仍在原来的目录，不属于任何 Workspace），需要时手动开启跨 Agent 通信；推送给总控的定时任务不再推送，需要重新选择推送对象。
 
 ## Agent 来电（语音汇报，实验性）
 
-在「配置 → Agent 来电」开启后，结果进入「待查看」约 3 秒后仍然没人看，Agent 就排队给你“打电话”：页面右上角出现来电面板，并发出浏览器通知（需先在「配置」中启用通知，不响铃）。手机上面板在底部，收起后变成右侧的浮动按钮。也可以随时让任何 Agent 来电：「待查看」里的 📞，或 Session 右键「来电汇报」。
+在「配置 → Agent 来电」开启后，结果进入「待查看」约 3 秒后仍然没人看，它就排队给你“打电话”：页面右上角出现来电面板，并发出浏览器通知（需先在「配置」中启用通知，不响铃）。手机上面板在底部，收起后变成右侧的浮动按钮。也可以随时让任何 Session 来电：「待查看」里的 📞，或 Session 右键「来电汇报」。
 
-- **排队**：同一 Agent 只排一通。接通前你打开了这个 Session、它开始了新一轮运行或者关闭了来电，排队的电话自动撤销；不会超时。队列只在服务内存中，重启后不恢复（结果仍在「待查看」，可以点 📞 回拨）。拒接只撤掉电话，结果仍算未看。
+- **排队**：同一 Session 只排一通。接通前你打开了这个 Session、它开始了新一轮运行或者关闭了来电，排队的电话自动撤销；不会超时。队列只在服务内存中，重启后不恢复（结果仍在「待查看」，可以点 📞 回拨）。拒接只撤掉电话，结果仍算未看。
 - **接听之前不调用模型**。接听后 Backend 新建一个**单独的 Pi 会话**，模型和 Thinking 在设置中选择（模型来自 Pi 的模型列表，未选时用 Pi 默认模型；Thinking 默认 off，开口最快）。它拿到一份简报：会话最初的任务、本轮请求、本轮的工具调用与中间说明、最终回复；需要细节时只能用 `read_reported_session` 翻看原会话，或用 `read`/`grep`/`find`/`ls` 看文件。不加载扩展、技能、提示词模板和 AGENTS.md。**原会话的上下文不受影响**。
-- **对话**：它先用几句话汇报（是否完成、主要改动、验证情况、需要你决定的事），再回答问题。你要让原 Agent 继续做什么时，它把整理好的消息念给你确认，**你明确确认后**才作为 prompt 发给原会话（原会话运行中则排为 follow-up），并记入输入历史。
-- **结束**：你说知道了，它道别后调用 `end_call`（done），它汇报的那个结果标为已查看；说以后再看（later），结果留在「待查看」；直接点「挂断」（接通中也可以）、关闭接听的页面或断网，结果也留在「待查看」；断网时网页同时结束通话，重连后不会恢复。通话期间这个 Agent 又有新结果（比如你转达的小任务已经做完），它不会被顺带标为已查看，挂断后会再来电。
+- **对话**：它先用几句话汇报（是否完成、主要改动、验证情况、需要你决定的事），再回答问题。你要让原 Session 继续做什么时，它把整理好的消息念给你确认，**你明确确认后**才作为 prompt 发给原会话（原会话运行中则排为 follow-up），并记入输入历史。
+- **结束**：你说知道了，它道别后调用 `end_call`（done），它汇报的那个结果标为已查看；说以后再看（later），结果留在「待查看」；直接点「挂断」（接通中也可以）、关闭接听的页面或断网，结果也留在「待查看」；断网时网页同时结束通话，重连后不会恢复。通话期间这个 Session 又有新结果（比如你转达的小任务已经做完），它不会被顺带标为已查看，挂断后会再来电。
 - **记录**：通话会话的 JSONL 保存在数据目录的 `calls/` 下，不出现在 Session 列表；结果、摘要和转达过的消息记在 `agent_calls` 表，可通过 `GET /api/v1/agent-calls/history` 查看。
-- 一个 Backend 同时只接通一通电话，由接听的页面独占。设置保存在当前选中 Agent 所属的 Backend（未选中时为主 Backend），对它的所有 Agent 生效。
+- 一个 Backend 同时只接通一通电话，由接听的页面独占。设置保存在当前选中 Session 所属的 Backend（未选中时为主 Backend），对它的所有 Session 生效。
 
 语音全部由 **Sotto** 完成，并且和语音输入一样只走**提供当前页面的本机 Backend**（「配置 → 语音输入」中启用 Sotto）：麦克风音频和合成的语音都不经过远端 Backend，远端 Backend 的 Agent 来电时只有文字经过远端。本机 Sotto 未启用时以文字通话。
 
@@ -260,12 +260,13 @@ python scripts/migrate_data_dir.py             # 复制 ~/.pi/remote-pi -> ~/.pi
 元数据保存在 `~/.pi/pi2web/pi2web.db` SQLite 数据库中：
 
 - `workspaces`：Workspace ID、名称、根目录和创建时间。
-- `agents`：Agent 与 Workspace/Session 的映射、cwd、状态、创建/最后活动时间以及 Archive 状态。
+- `session_state`：在 pi2web 中打开过的 Session，以 Pi 的 session id 为键：所属 Workspace、会话文件、cwd、状态、跨 Agent 通信开关、创建/最后活动时间以及 Archive 状态。
+- 升级时，旧的 `agents` 表按其中记录的 session id 读入 `session_state` 一次，之后改名为 `agents_before_sessions` 保留备份。其他数据不做迁移：浏览器和 pi2web-teams 里按旧 Agent ID 保存的选择、键盘按键和 Teams 绑定需要重新设置。
 - `sessions`：用于 Session 列表、排序和分页的轻量索引，包括名称、文件路径、消息数量、文件 mtime/size 和最后活动时间。
 - `prompt_history`：各客户端发出的输入（最近 500 条），供输入框 `↑`/`↓` 和历史面板使用。
-- `unseen_results`：结束后还没人看过的结果（「待查看」），每个 Agent 最多一条。
+- `unseen_results`：结束后还没人看过的结果（「待查看」），每个 Session 最多一条。
 - `agent_calls`：Agent 来电的记录（结果、摘要、转达过的消息）；通话会话本身的 JSONL 在数据目录的 `calls/` 下。
-- `agents.template`：Agent 的 System Prompt 模板快照（JSON）。仅在第一条会话消息前可修改，保存成功后才生效；对话开始后固定，卸载或重启不会改变。
+- `session_state.template`：Session 的 System Prompt 模板快照（JSON）。仅在第一条会话消息前可修改，保存成功后才生效；对话开始后固定，卸载或重启不会改变。
 - `agent-templates/*.md`：可分享的 Agent 模板文件，见下文「System Prompt 与 Agent 模板」。
 - `auth.json`：配对码的 SHA-256 hash、创建和轮换时间；认证数据仍单独保存，不保存配对码明文，文件权限为 `0600`。
 
@@ -273,11 +274,11 @@ python scripts/migrate_data_dir.py             # 复制 ~/.pi/remote-pi -> ~/.pi
 
 Terminal 只保存在服务进程内存中，不写入数据库。刷新浏览器可以重新连接仍在运行的 Terminal；Remote Pi 服务退出或重启时会终止全部 Terminal。
 
-完整对话由 Pi 的 `SessionManager` 以 JSONL 管理，默认位于 `~/.pi/agent/sessions/<编码后的-cwd>/`，其中包含会话消息、分支、模型及 thinking level 等 Session 条目。SQLite 只保存可重建的 Session 索引，不复制完整消息。模型配置、Provider 认证和 Pi 设置也继续复用 `~/.pi/agent`。浏览器选择的服务地址、Workspace/Agent 和事件游标另存在浏览器 `localStorage`；配对码仅在用户明确同意后才会存入其中。
+完整对话由 Pi 的 `SessionManager` 以 JSONL 管理，默认位于 `~/.pi/agent/sessions/<编码后的-cwd>/`，其中包含会话消息、分支、模型及 thinking level 等 Session 条目。SQLite 只保存可重建的 Session 索引，不复制完整消息。模型配置、Provider 认证和 Pi 设置也继续复用 `~/.pi/agent`。浏览器选择的服务地址、Workspace/Session 和事件游标另存在浏览器 `localStorage`；配对码仅在用户明确同意后才会存入其中。
 
-Remote Pi 启动时从 SQLite 恢复 Agent 元数据，恢复后的 Agent 状态为 `unloaded`，不会创建 Pi `AgentSession` 或初始化扩展。读取该 Agent 的消息、Session、能力，或者向其发送命令时才按需启动；并发请求共享同一次启动。“停止 Agent”只释放运行中的 Session 并保留 Agent 元数据，再次使用时会按需启动。
+Remote Pi 启动时从 SQLite 恢复 Session 元数据，恢复后的 Session 状态为 `unloaded`，不会创建 Pi `AgentSession` 或初始化扩展。读取该 Session 的消息、会话树、能力，或者向其发送命令时才按需启动；并发请求共享同一次启动。“停止 Session”只释放运行中的 Pi 会话并保留元数据，再次使用时会按需启动。同一个 Pi 会话同时只会打开一份。
 
-Web UI 的 Agent 列表右键可以 Fork 或 Archive。`Fork…` 列出当前分支的用户消息（默认选中最新一条），`Fork 最新消息` 不弹窗直接用最新一条。新 Session 保留该消息之前的对话，该消息放回输入框可修改后发送；原 Session 保持不变。Archive 只设置数据库记录的 `archived_at`，不会移动、重命名或删除 Pi 的任何 Session 文件；归档记录不会在当前 UI 中显示。
+Web UI 的 Session 列表右键可以 Fork 或 Archive。`Fork…` 列出当前分支的用户消息（默认选中最新一条），`Fork 最新消息` 不弹窗直接用最新一条。新 Session 保留该消息之前的对话，该消息放回输入框可修改后发送；原 Session 保持不变。Archive 只设置数据库记录的 `archived_at`，不会移动、重命名或删除 Pi 的任何 Session 文件；归档记录不会在当前 UI 中显示。
 
 发布包可本地检查：
 
@@ -291,29 +292,29 @@ npm install -g ./pi2web-0.2.1.tgz
 Web 端能力：
 
 - Workspace 添加、目录浏览、文本文件分页及二进制提示。
-- Workspace 目录右键在交互式 Terminal 中打开；Terminal 与 Agent 显示在同一列表，支持刷新重连、清屏和关闭。
-- 新建 Agent 时始终创建新 Session；已有 Agent 可在刷新或重启后继续使用。通过 Session 文件恢复对话暂仅支持 API，不在新建弹窗中提供；Agent 列表支持停止与 abort，右键 Fork 与 Archive。
-- Agent 与 Terminal 列表按最近一次开始运行排序（Terminal 按最近一次输入，新建和 Fork 出的会话排在最前），只在这一刻调整位置；运行中的事件、运行结束、点选、刷新和 Terminal 的输出都不会改变顺序。
+- Workspace 目录右键在交互式 Terminal 中打开；Terminal 与 Session 显示在同一列表，支持刷新重连、清屏和关闭。
+- 新建 Session 时始终创建新的 Pi 会话；已有 Session 可在刷新或重启后继续使用。通过 Session 文件恢复对话暂仅支持 API，不在新建弹窗中提供；Session 列表支持停止与 abort，右键 Fork 与 Archive。
+- Session 与 Terminal 列表按最近一次开始运行排序（Terminal 按最近一次输入，新建和 Fork 出的会话排在最前），只在这一刻调整位置；运行中的事件、运行结束、点选、刷新和 Terminal 的输出都不会改变顺序。
 - Prompt、steer、follow-up 和流式对话。HTTP / WebSocket 发送命令在 Pi 校验并接收消息后即确认，不等待整个回合结束；执行进度继续通过 WebSocket 同步。
 - 手机切后台或网络中断导致发送确认丢失时，显示「送达状态未知」并保留原文供核对，不自动重发或放回输入框。提示在同一页面内切换会话、重连后仍保留，可手动关闭；刷新页面不保留。明确被服务端拒绝的消息仍恢复为草稿。
 - 对话区只保留用户输入、Agent 输出、Thinking、Extension 对话框和错误；Tool call、Session bash 输出、Retry、Summarization retry 等过程事件自动折叠成一张"活动"卡片，卡片标题实时显示最新一项的名称和时间，展开后逐条查看，再点击单条查看内容。
 - 同一次 Tool call 的 start / update / end 合并为一张卡片（参数 + 输出 + 结果），结束后显示 Pi 记录的执行耗时。
 - Tool 自己发起的调用（codemode 脚本、MCP 批量调用）带 `parentToolCallId`，会嵌套显示在发起它的那张卡片里。
 - steer / follow-up 发送后会提示消息是被当前回合直接接收还是进入队列；有排队消息时输入框上方显示队列条，可一键清空并把内容放回输入框。
-- 工具栏 `MCP` 按钮列出当前 Agent 读取到的 MCP 服务器（来源、传输方式、exposure），可启用/停用；修改写入 `mcp.json`，在 Agent 下次加载时生效。
+- 工具栏 `MCP` 按钮列出当前 Session 读取到的 MCP 服务器（来源、传输方式、exposure），可启用/停用；修改写入 `mcp.json`，在 Session 下次加载时生效。
 - 输入 `/` 浏览并补全当前目录可用的 prompt template 和 skill（由 Pi session 自行展开）。
-- 输入 `!命令` 在 Agent Session 内执行 Shell 并把输出写入上下文，`!!命令` 只执行不写入上下文。
+- 输入 `!命令` 在 Session 内执行 Shell 并把输出写入上下文，`!!命令` 只执行不写入上下文。
 - 提示词历史与模板，见下文「提示词历史与模板」。
-- Session 命名、Undo、Fork（Agent 列表右键）、Compact。
+- Session 命名、Undo、Fork（Session 列表右键）、Compact。
 - 模型和 Thinking level 切换。
 - 输入 `@` 浏览并引用 Workspace 文件或目录。
 - WebSocket sequence 去重、断线指数退避、增量 replay/snapshot 恢复。
-- 浏览器允许通知时，对所有已知 Agent 提供完成通知；同一 Agent 的新通知（包括它的来电）替换旧的。
+- 浏览器允许通知时，对所有已知 Session 提供完成通知；同一 Session 的新通知（包括它的来电）替换旧的。
 - 「待查看」列出结束后还没人看过的结果；开启「Agent 来电」后由单独的会话打电话向你汇报，见上文。
 
 Terminal 是以 Remote Pi 进程用户身份运行的完整宿主机 Shell。Workspace 路径只决定初始 cwd，并不是安全沙箱；Shell 可以访问 Workspace 之外的文件及继承到的环境变量。获得配对码的人实际上也获得了该用户的 Shell 权限，请勿将服务直接暴露到不可信网络。每个服务进程最多同时运行 8 个 Terminal，每个 Terminal 只保留最近 512 KiB 输出用于浏览器重连。
 
-配对码默认仅保存在当前页面的 JS 内存中；连接成功后会询问是否保存，只有用户确认才写入 localStorage。服务地址、当前 Workspace/Agent 和事件 sequence cursor 会保存在 localStorage。浏览器通知要求 HTTPS 安全上下文（`localhost` 可使用 HTTP）；通过局域网 IP 的 HTTP 地址访问时无法启用。自定义 Pi TUI Component 无法在浏览器通用渲染。
+配对码默认仅保存在当前页面的 JS 内存中；连接成功后会询问是否保存，只有用户确认才写入 localStorage。服务地址、当前 Workspace/Session 和事件 sequence cursor 会保存在 localStorage。浏览器通知要求 HTTPS 安全上下文（`localhost` 可使用 HTTP）；通过局域网 IP 的 HTTP 地址访问时无法启用。自定义 Pi TUI Component 无法在浏览器通用渲染。
 
 ### 提示词历史与模板
 
@@ -328,7 +329,7 @@ Terminal 是以 Remote Pi 进程用户身份运行的完整宿主机 Shell。Wor
 
 Normal 模式分左右两侧，各有自己的**高亮**（黄色虚线框），`h` / `l` 在两侧之间切换，`j` / `k` 在焦点所在的一侧移动：
 
-- **Session 列表**：高亮独立于“已打开”，`j` / `k` 上下移动（到底自动加载更多），`Enter` 或 `o` 打开。列表会因 Agent 开始运行而重排，高亮跟着 Session 走，不停在原来的位置。
+- **Session 列表**：高亮独立于“已打开”，`j` / `k` 上下移动（到底自动加载更多），`Enter` 或 `o` 打开。列表会因 Session 开始运行而重排，高亮跟着 Session 走，不停在原来的位置。
 - **对话**：以 block（消息区里的一张卡片：你的消息、Agent 回复、Thinking、活动组，以及展开的活动组里的工具卡片）为单位，`j` / `k` 逐个移动（到顶自动加载更早的对话），`Enter` / `o` / `e` 展开或折叠。
 
 以任何方式打开 Session（`Enter` / `o`、鼠标、`1`–`6`、`` ` ``），焦点都进入它的对话、停在最新的 block；`l` 则回到右侧正在显示的对话里上次的 block。用鼠标点一个 block，焦点也会移到它上面。焦点在最新的 block 且消息区在跟随最新输出时，焦点跟着新的 block 走；用 `k` 往上走、往上翻看、用鼠标点了某个 block，或展开 / 折叠了焦点 block 后，焦点停在原处，`j` 走到最新或 `G` 恢复跟随。
@@ -371,17 +372,17 @@ Normal 模式分左右两侧，各有自己的**高亮**（黄色虚线框），
 
 这些约定针对上述 Nozzala 固件，不是所有相同 VID/PID 设备的通用规范。连接前请退出其他控制该键盘的 ChatGPT/Codex App，避免设备占用或灯光互相覆盖。
 
-灯效直接映射服务器维护的 Agent 活动状态（`state.activity`：当前阶段、在途的独立 Shell、待回答的扩展对话框），连接时随 `agent_state` 下发、变化时以 `activity_changed` 推送；这些状态只保存在服务进程内存中，不写入数据库或 Pi Session，LLM 的 `idle` 不代表独立 Shell 或对话框已结束。不支持 WebHID 或安全上下文的浏览器会静默跳过自动连接，配置页保留原因说明。
+灯效直接映射服务器维护的 Session 活动状态（`state.activity`：当前阶段、在途的独立 Shell、待回答的扩展对话框），连接时随 `session_state` 下发、变化时以 `activity_changed` 推送；这些状态只保存在服务进程内存中，不写入数据库或 Pi Session，LLM 的 `idle` 不代表独立 Shell 或对话框已结束。不支持 WebHID 或安全上下文的浏览器会静默跳过自动连接，配置页保留原因说明。
 
 活动快照中的 `state.activity.dialogRequests` 还包含待回答对话框的原始请求（不含用户答案），刷新或回放缺口后可恢复回答控件。服务端复用同一份内存请求记录，前端按 request ID 避免重复创建对话框；已结束的请求不会再出现在快照中。
 
-卸载 Agent 会通过同一条可回放事件流发送 `agent_unloaded`；在线客户端据此设为 `unloaded`、清除活动灯效并关闭待回答控件，无需重连。
+卸载 Session 会通过同一条可回放事件流发送 `session_unloaded`；在线客户端据此设为 `unloaded`、清除活动灯效并关闭待回答控件，无需重连。
 
 ## 外部语音听写到输入框（实验性）
 
-[Sotto](https://github.com/sxwxs/Sotto) 可以调用 `POST /api/v1/draft`，body 为 `{text, mode?:"append"|"replace", source?}`。Web UI 收到 `draft_event` 后只把文字写入**当前显示的输入框**，由人检查并手动发送；不指定 Agent、不切换会话、更不能通过 voice token 发 prompt。无选中 Agent 或无页面在线时，文字在服务进程内暂存（最多 50 条、1 小时），页面选择 Agent 或重连后补发，写入后回 `draft_ack`。Sotto 的 `services.pi2web.url` 选择目标 Backend；在同一 Backend 开多个网页标签时，同一段文字可能写入多个标签的输入框，请在可信设备上只开一个用于听写的页面。
+[Sotto](https://github.com/sxwxs/Sotto) 可以调用 `POST /api/v1/draft`，body 为 `{text, mode?:"append"|"replace", source?}`。Web UI 收到 `draft_event` 后只把文字写入**当前显示的输入框**，由人检查并手动发送；不指定 Session、不切换会话、更不能通过 voice token 发 prompt。无选中 Session 或无页面在线时，文字在服务进程内暂存（最多 50 条、1 小时），页面选择 Session 或重连后补发，写入后回 `draft_ack`。Sotto 的 `services.pi2web.url` 选择目标 Backend；在同一 Backend 开多个网页标签时，同一段文字可能写入多个标签的输入框，请在可信设备上只开一个用于听写的页面。
 
-**受限 voice token** 只可调用 `POST /api/v1/draft` 和 `GET /api/v1/system/status`；不能读取 Agent、使用终端/文件、访问其他工作区 API，也不能连接 WebSocket 或作为网页配对码登录。普通网页仍用配对码访问完整 API。配置方式：
+**受限 voice token** 只可调用 `POST /api/v1/draft` 和 `GET /api/v1/system/status`；不能读取 Session、使用终端/文件、访问其他工作区 API，也不能连接 WebSocket 或作为网页配对码登录。普通网页仍用配对码访问完整 API。配置方式：
 
 ```bash
 pi2web --create-voice-token     # 创建或替换，只输出一次 token
@@ -400,31 +401,31 @@ pi2web --revoke-voice-token     # 停用
 - `GET/POST /api/v1/mail-notifications`
 - `GET/POST /api/v1/workspaces`
 - `GET /api/v1/workspaces/:id/tree|file|stat`
-- `GET /api/v1/sessions`
-- `GET/POST /api/v1/agents`（创建时可带 `crossAgent: true` 开启跨 Agent 通信）
-- `POST /api/v1/agents/:id/cross-agent`：`{enabled}` 开启 / 关闭跨 Agent 通信，运行中也可以（从下一次模型请求起生效）
-- `GET/DELETE /api/v1/agents/:id`
-- `POST /api/v1/agents` 可带 `templateId` 选择 Agent 模板；`GET /api/v1/agents/:id/system-prompt` 返回该 Agent 当前生效的 System Prompt、模板快照及来源文件。
+- `GET /api/v1/workspaces/:id/sessions?path=&limit=&offset=&refresh=true`：该目录下的 Pi 会话文件，无论是否已在 pi2web 中打开。
+- `GET/POST /api/v1/sessions`：已打开的 Session。创建时可带 `crossAgent: true` 开启跨 Agent 通信；带 `sessionFile` 则打开该 Pi 会话，已打开时原样返回。Session 以 Pi 的 session id 标识。
+- `POST /api/v1/sessions/:id/cross-agent`：`{enabled}` 开启 / 关闭跨 Agent 通信，运行中也可以（从下一次模型请求起生效）
+- `GET/DELETE /api/v1/sessions/:id`
+- `POST /api/v1/sessions` 可带 `templateId` 选择 Agent 模板；`GET /api/v1/sessions/:id/system-prompt` 返回该 Session 当前生效的 System Prompt、模板快照及来源文件。
 - `GET/PUT /api/v1/system-prompt`：读取 / 写入 Pi 全局 `~/.pi/agent/SYSTEM.md`、`APPEND_SYSTEM.md`（`{kind: "system"|"append", content}`，空内容即删除文件）。
 - `GET /api/v1/system-prompt/preview?workspaceId=&relativeCwd=&templateId=&source=pi-default&crossAgent=true`：生成指定 cwd 下的有效 System Prompt（`crossAgent=true` 包含跨 Agent 工具）；`source=pi-default` 忽略 SYSTEM.md / APPEND_SYSTEM.md，显示 Pi 内置 Prompt。
 - `GET /api/v1/agent-templates`、`GET/PUT/DELETE /api/v1/agent-templates/:id`：管理 Agent 模板文件。
 - `GET/POST /api/v1/terminals`
 - `GET/DELETE /api/v1/terminals/:id`
 - Terminal WebSocket `/api/v1/terminals/:id/ws` 支持输入、窗口 resize、输出快照和退出事件。
-- Agent 的 `state`、`messages`、`capabilities`、`session`、`prompt`、`steer`、`follow-up`、`abort`、`compact`、`model`、`thinking`、`session-name`、`navigate`、`fork-points`、`fork`、`archive`、`extension-response`、`commands`、`bash` 和 `bash-abort` 接口。`steer` 与 `follow-up` 的响应带 `disposition`（`handled` 表示当前回合已接收，`queued` 表示排队等待）。
-- `GET /api/v1/agents/:id/queue` 返回排队中的 steer / follow-up 消息，`DELETE` 清空并返回被清掉的消息，便于客户端放回输入框；队列变化通过 `queue_update` 事件推送。WebSocket 的 `clear-queue` 命令等价。
-- `GET /api/v1/agents/:id/mcp` 返回该 Agent cwd 下的 MCP 服务器配置（全局 `mcp.json` 与受信任项目的 `.pi/mcp.json`），`POST` 用 `{name, enabled}` 启用或停用。只有项目被 Pi 显式信任时才会写入项目级覆盖，否则写全局文件。修改在 Agent 下次加载时生效。
-- `GET /api/v1/agents/:id/commands` 返回该 Agent cwd 下可用的 prompt template 和 skill（`{name, description, argumentHint, source}`）。`prompt` 接口本身会展开 `/命令`、skill 和 prompt template。
-- `POST /api/v1/agents/:id/bash` 在 Agent Session 内执行命令（`{command, excludeFromContext}`），输出通过 `bash_execution_update` 事件流式推送并记录到 Session；`POST /api/v1/agents/:id/bash-abort` 取消。
-- `POST /api/v1/agents/:id/pause` 安全暂停：对话不再前进——正在执行的工具跑完、结果写入 Session 后，不再产生新的模型回复或工具调用（Agent 循环的下一轮，以及自动重试、溢出压缩后的重试、排队消息、扩展 `agent_before_settle` 要求的续跑都会被拦下；正在等待的重试退避会被立即取消）。Session 以工具结果（或用户消息）结尾，重启后也不丢失，之后发送新消息即从这里继续；暂停时排队的消息留在队列里，随下一次 prompt 送达。不拦截不推进对话的整理性模型调用（压缩摘要、提示缓存保温；保温仅在 `cacheWarming: idle` 时于暂停后继续，最长 30 分钟）。进度通过 `safe_pause` 事件推送：`requested`、`reached`（已拦下一次模型请求，正在收尾）、`paused`、`cancelled`、`finished`（未到暂停点运行就自行结束）；活动状态带 `pauseRequested {since, reached?}`。被暂停运行的 `agent_settled` 带 `paused: true`，邮件通知按“已中断”处理、语音不播报。`DELETE` 同一路径撤回暂停：已到暂停点、运行仍在收尾时（`reached` 之后、`paused` 之前）返回 `PAUSE_ALREADY_REACHED`；没有待生效的暂停时（包括运行已结束）为无操作并返回成功。撤回是否赶上以 `safe_pause` 事件（`cancelled` 或 `paused`）为准。
-- WebSocket `/api/v1/ws`（协议 v3，不做事件回放）：`subscribe_all` 先下发每个 Agent 的当前状态，再推送所有 Agent 的概览事件（状态、活动、队列、对话框、通知）；`focus` 选定正在查看的 Agent，只为它推送流式文本、时间线条目变化和用户 Shell 输出；`watch` 订阅已展开的运行中工具的输出。
-- 会话内容通过 HTTP 时间线读取：`GET /api/v1/agents/:id/timeline?limit&before` 返回条目摘要（正文较小或需要阅读的条目内联），`GET /api/v1/agents/:id/sessions/:sessionId/items/:itemId` 按需返回完整正文；已完成条目永不改变，响应带 `immutable` 缓存头，浏览器可永久缓存。
+- Session 的 `state`、`capabilities`、`tree`（整棵会话树和摘要）、`info`（只有摘要）、`prompt`、`steer`、`follow-up`、`abort`、`compact`、`model`、`thinking`、`name`、`navigate`、`fork-points`、`fork`、`archive`、`extension-response`、`commands`、`bash` 和 `bash-abort` 接口。`steer` 与 `follow-up` 的响应带 `disposition`（`handled` 表示当前回合已接收，`queued` 表示排队等待）。
+- `GET /api/v1/sessions/:id/queue` 返回排队中的 steer / follow-up 消息，`DELETE` 清空并返回被清掉的消息，便于客户端放回输入框；队列变化通过 `queue_update` 事件推送。WebSocket 的 `clear-queue` 命令等价。
+- `GET /api/v1/sessions/:id/mcp` 返回该 Session cwd 下的 MCP 服务器配置（全局 `mcp.json` 与受信任项目的 `.pi/mcp.json`），`POST` 用 `{name, enabled}` 启用或停用。只有项目被 Pi 显式信任时才会写入项目级覆盖，否则写全局文件。修改在 Session 下次加载时生效。
+- `GET /api/v1/sessions/:id/commands` 返回该 Session cwd 下可用的 prompt template 和 skill（`{name, description, argumentHint, source}`）。`prompt` 接口本身会展开 `/命令`、skill 和 prompt template。
+- `POST /api/v1/sessions/:id/bash` 在 Session 内执行命令（`{command, excludeFromContext}`），输出通过 `bash_execution_update` 事件流式推送并记录到 Session；`POST /api/v1/sessions/:id/bash-abort` 取消。
+- `POST /api/v1/sessions/:id/pause` 安全暂停：对话不再前进——正在执行的工具跑完、结果写入 Session 后，不再产生新的模型回复或工具调用（Agent 循环的下一轮，以及自动重试、溢出压缩后的重试、排队消息、扩展 `agent_before_settle` 要求的续跑都会被拦下；正在等待的重试退避会被立即取消）。Session 以工具结果（或用户消息）结尾，重启后也不丢失，之后发送新消息即从这里继续；暂停时排队的消息留在队列里，随下一次 prompt 送达。不拦截不推进对话的整理性模型调用（压缩摘要、提示缓存保温；保温仅在 `cacheWarming: idle` 时于暂停后继续，最长 30 分钟）。进度通过 `safe_pause` 事件推送：`requested`、`reached`（已拦下一次模型请求，正在收尾）、`paused`、`cancelled`、`finished`（未到暂停点运行就自行结束）；活动状态带 `pauseRequested {since, reached?}`。被暂停运行的 `agent_settled` 带 `paused: true`，邮件通知按“已中断”处理、语音不播报。`DELETE` 同一路径撤回暂停：已到暂停点、运行仍在收尾时（`reached` 之后、`paused` 之前）返回 `PAUSE_ALREADY_REACHED`；没有待生效的暂停时（包括运行已结束）为无操作并返回成功。撤回是否赶上以 `safe_pause` 事件（`cancelled` 或 `paused`）为准。
+- WebSocket `/api/v1/ws`（协议 v4，不做事件回放）：`subscribe_all` 先下发每个 Session 的当前状态，再推送所有 Session 的概览事件（状态、活动、队列、对话框、通知）；`focus` 选定正在查看的 Session，只为它推送流式文本、时间线条目变化和用户 Shell 输出；`watch` 订阅已展开的运行中工具的输出。
+- 会话内容通过 HTTP 时间线读取：`GET /api/v1/sessions/:id/timeline?limit&before` 返回条目摘要（正文较小或需要阅读的条目内联），`GET /api/v1/sessions/:id/items/:itemId` 按需返回完整正文；已完成条目永不改变，响应带 `immutable` 缓存头，浏览器可永久缓存。
 
 ## System Prompt 与 Agent 模板
 
 Web UI「配置 → 管理 System Prompt…」可以：
 
-- 预览当前 Workspace / 工作路径下 Agent 实际会使用的 System Prompt，或忽略全局文件的 Pi 内置 Prompt；
+- 预览当前 Workspace / 工作路径下 Session 实际会使用的 System Prompt，或忽略全局文件的 Pi 内置 Prompt；
 - 编辑 Pi 自己的全局 `~/.pi/agent/SYSTEM.md`（替换 Pi 基础 Prompt）和 `APPEND_SYSTEM.md`（追加），这两个文件同样作用于 Pi CLI；受信任项目的 `.pi/SYSTEM.md`、`.pi/APPEND_SYSTEM.md` 优先；
 - 管理 Agent 模板。
 
@@ -439,7 +440,7 @@ mode: append        # append：追加在 Pi Prompt 之后；replace：替换 Pi 
 You are a meticulous code reviewer. ...
 ```
 
-新建 Agent 时可选择模板（默认是 Pi 自己的 Prompt）。模板内容复制为 Agent 自己的快照；**第一条会话消息前可以修改，开始对话后不能更改**。模板替换与会话写入共用准入检查，写入期间不能替换，替换期间不能写入。修改操作先保存到数据库再启用，保存失败则保留原模板；Stop 或归档会使未完成的替换失效，迟到的候选会话会被释放，不会重新启用 Agent。后端重启或 Agent 重新加载仍使用最后保存的快照，不会退回创建时的选择。修改或删除模板文件不影响已有 Agent，Fork 出的 Agent 沿用同一模板。两种模式下 Pi 仍会加上 AGENTS.md 等项目上下文、skills 和 cwd；`replace` 会去掉 Pi 内置的工具说明、规则和文档段落，`APPEND_SYSTEM.md` 仍然生效。Agent 工具栏的「Prompt」按钮显示该 Agent 当前生效的完整 System Prompt。
+新建 Session 时可选择模板（默认是 Pi 自己的 Prompt）。模板内容复制为 Session 自己的快照；**第一条会话消息前可以修改，开始对话后不能更改**。模板替换与会话写入共用准入检查，写入期间不能替换，替换期间不能写入。修改操作先保存到数据库再启用，保存失败则保留原模板；Stop 或归档会使未完成的替换失效，迟到的候选会话会被释放，不会重新启用 Session。后端重启或 Session 重新加载仍使用最后保存的快照，不会退回创建时的选择。修改或删除模板文件不影响已有 Session，Fork 出的 Session 沿用同一模板。两种模式下 Pi 仍会加上 AGENTS.md 等项目上下文、skills 和 cwd；`replace` 会去掉 Pi 内置的工具说明、规则和文档段落，`APPEND_SYSTEM.md` 仍然生效。Session 工具栏的「Prompt」按钮显示该 Session 当前生效的完整 System Prompt。
 
 运行时使用真实 `@earendil-works/pi-coding-agent` SDK，并复用 Pi CLI 的 `~/.pi/agent` 模型、认证和设置。`MockBackend` 只用于自动化测试。
 

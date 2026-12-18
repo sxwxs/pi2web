@@ -54,13 +54,13 @@ describe('live browser dictation relay', () => {
       });
     });
     const workspaces = new WorkspaceStore();
-    const agents = new Sessions(workspaces, (id, cwd) => new MockBackend(id, cwd));
+    const sessions = new Sessions(workspaces, (cwd, options) => new MockBackend(cwd, options));
     const server = new RemotePiServer({
       port: 0,
       noAuth: true,
       dataDir: await temp('pi2web-stream-'),
       workspaces,
-      agents
+      sessions
     });
     let browser: WebSocket | undefined;
     const tabs: WebSocket[] = [];
@@ -82,7 +82,7 @@ describe('live browser dictation relay', () => {
         label: 'w',
         rootPath: await temp('pi2web-stream-ws-')
       });
-      const agent = await post('/api/v1/agents', {workspaceId: workspace.id});
+      const session = await post('/api/v1/sessions', {workspaceId: workspace.id});
       // Transcription is a backend capability, not tied to an Agent on this backend.
       browser = new WebSocket(`ws://127.0.0.1:${address!.port}/api/v1/transcribe/ws`);
       const ready = message(browser);
@@ -100,7 +100,9 @@ describe('live browser dictation relay', () => {
       expect((await stopped)[0]).toBe(1000);
 
       // A ws parser error occurs before our message handler. It must not crash the backend.
-      browser = new WebSocket(`ws://127.0.0.1:${address!.port}/api/v1/agents/${agent.agentId}/transcribe/ws`);
+      browser = new WebSocket(
+        `ws://127.0.0.1:${address!.port}/api/v1/sessions/${session.sessionId}/transcribe/ws`
+      );
       const nextReady = message(browser);
       await once(browser, 'open');
       await nextReady;
@@ -118,7 +120,7 @@ describe('live browser dictation relay', () => {
       // The backend-wide switch ends all existing streams, not just the tab saving settings.
       for (let i = 0; i < 2; i++) {
         const tab = new WebSocket(
-          `ws://127.0.0.1:${address!.port}/api/v1/agents/${agent.agentId}/transcribe/ws`
+          `ws://127.0.0.1:${address!.port}/api/v1/sessions/${session.sessionId}/transcribe/ws`
         );
         tabs.push(tab);
         const tabReady = message(tab);

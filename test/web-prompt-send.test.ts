@@ -16,11 +16,11 @@ function setup() {
   const input = {value: 'one message'},
     prompt: any = {},
     elements: any = {input, prompt, sendMode: {value: 'follow-up'}, messages: {querySelector: () => null}};
-  const agent = {agentId: 'bk:agent-a', remoteId: 'agent-a', backendId: 'bk', status: 'idle'};
+  const session = {sessionKey: 'bk:session-a', remoteId: 'session-a', backendId: 'bk', status: 'idle'};
   const state: any = {
-    selectedKind: 'agent',
-    agent,
-    agents: [agent],
+    selectedKind: 'session',
+    session,
+    sessions: [session],
     optimistic: [],
     failedSends: new Map(),
     uncertainSends: new Map()
@@ -38,7 +38,7 @@ function setup() {
     resolve = done;
     reject = fail;
   });
-  const postAgent = vi.fn().mockReturnValue(response);
+  const postSession = vi.fn().mockReturnValue(response);
   const sockets: any[] = [];
   class Socket {
     sent: any[] = [];
@@ -57,7 +57,7 @@ function setup() {
   const api = runInNewContext(`${composerSource}\n${socketSource}\n({connectSocket})`, {
     state,
     $: (id: string) => elements[id],
-    postAgent,
+    postSession,
     addCard,
     removeCard,
     toast,
@@ -66,14 +66,14 @@ function setup() {
     rememberPrompt: vi.fn(),
     resetHistoryNav: vi.fn(),
     followLatest: vi.fn(),
-    agentLabel: () => 'Agent A',
+    sessionLabel: () => 'Agent A',
     document: {createElement: () => ({})},
     WebSocket: Socket,
     clearTimeout,
     updateHeaderStatus: vi.fn(),
     reconnectTimeline,
     sendFocus: vi.fn(),
-    handleAgentEvent: vi.fn(),
+    handleSessionEvent: vi.fn(),
     agentCalls,
     setTimeout: vi.fn()
   });
@@ -82,7 +82,7 @@ function setup() {
     input,
     cards,
     removeCard,
-    postAgent,
+    postSession,
     reject,
     resolve,
     sockets,
@@ -114,7 +114,7 @@ describe('prompt send acknowledgement', () => {
     const pending = ui.submit();
     expect(ui.input.value).toBe('');
     await ui.submit();
-    expect(ui.postAgent).toHaveBeenCalledOnce();
+    expect(ui.postSession).toHaveBeenCalledOnce();
     ui.resolve();
     await pending;
     expect(ui.state.uncertainSends.size).toBe(0);
@@ -128,12 +128,12 @@ describe('prompt send acknowledgement', () => {
   ])('does not restore or resend a message when delivery is unknown (%s)', async error => {
     const ui = setup();
     const pending = ui.submit();
-    ui.state.agent.status = 'streaming'; // The server received the prompt before the response was lost.
+    ui.state.session.status = 'streaming'; // The server received the prompt before the response was lost.
     ui.reject(error);
     await pending;
     expect(ui.input.value).toBe('');
     expect(ui.state.failedSends.size).toBe(0);
-    expect(ui.state.uncertainSends.get('bk:agent-a')).toEqual(['one message']);
+    expect(ui.state.uncertainSends.get('bk:session-a')).toEqual(['one message']);
     expect(ui.cards.at(-1)).toMatchObject({
       title: '送达状态未知',
       text: expect.stringContaining('one message')
@@ -143,9 +143,9 @@ describe('prompt send acknowledgement', () => {
     ui.sockets[0].onopen();
     expect(ui.sockets[0].sent).toEqual([{type: 'subscribe_all'}, {type: 'subscribe_drafts'}]);
     // The viewed Agent is reloaded (see web-timeline.test.ts for what a reconnect keeps).
-    expect(ui.reconnectTimeline).toHaveBeenCalledExactlyOnceWith(ui.state.agent);
+    expect(ui.reconnectTimeline).toHaveBeenCalledExactlyOnceWith(ui.state.session);
     await ui.submit();
-    expect(ui.postAgent).toHaveBeenCalledOnce();
+    expect(ui.postSession).toHaveBeenCalledOnce();
   });
 
   it('leaves a newly typed draft untouched when an older acknowledgement is lost', async () => {
@@ -155,19 +155,19 @@ describe('prompt send acknowledgement', () => {
     ui.reject(new TypeError('Failed to fetch'));
     await pending;
     expect(ui.input.value).toBe('new draft');
-    expect(ui.state.uncertainSends.get('bk:agent-a')).toEqual(['one message']);
+    expect(ui.state.uncertainSends.get('bk:session-a')).toEqual(['one message']);
   });
 
   it('keeps uncertain text with its original Agent when the selection changes', async () => {
     const ui = setup();
     const pending = ui.submit();
-    ui.state.agent = {agentId: 'bk:agent-b'};
+    ui.state.session = {sessionKey: 'bk:session-b'};
     ui.input.value = 'other draft';
     ui.reject(new TypeError('Failed to fetch'));
     await pending;
     expect(ui.input.value).toBe('other draft');
     expect(ui.state.failedSends.size).toBe(0);
-    expect(ui.state.uncertainSends.get('bk:agent-a')).toEqual(['one message']);
+    expect(ui.state.uncertainSends.get('bk:session-a')).toEqual(['one message']);
     expect(ui.cards.some(card => card.title === '送达状态未知')).toBe(false);
     expect(ui.toast).toHaveBeenCalledWith(expect.stringContaining('送达状态未知'));
   });
@@ -182,7 +182,7 @@ describe('prompt send acknowledgement', () => {
     expect(ui.state.uncertainSends.size).toBe(0);
     expect(ui.input.value).toBe('');
     expect(ui.removeCard).toHaveBeenCalledExactlyOnceWith(notice);
-    expect(ui.postAgent).toHaveBeenCalledOnce();
+    expect(ui.postSession).toHaveBeenCalledOnce();
   });
 
   it.each([400, 401, 403, 404, 429])('restores a message explicitly rejected with HTTP %i', async status => {
@@ -198,12 +198,12 @@ describe('prompt send acknowledgement', () => {
   it('keeps explicitly rejected text with the original Agent, not a different composer', async () => {
     const ui = setup();
     const pending = ui.submit();
-    ui.state.agent = {agentId: 'bk:agent-b'};
+    ui.state.session = {sessionKey: 'bk:session-b'};
     ui.input.value = 'other draft';
     ui.reject(Object.assign(new Error('Rejected'), {status: 400}));
     await pending;
     expect(ui.input.value).toBe('other draft');
-    expect(ui.state.failedSends.get('bk:agent-a')).toBe('one message');
+    expect(ui.state.failedSends.get('bk:session-a')).toBe('one message');
     expect(ui.state.uncertainSends.size).toBe(0);
   });
 });

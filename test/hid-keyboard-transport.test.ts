@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
 const source = readFileSync(new URL('../web/hid-keyboard.js', import.meta.url), 'utf8');
-const agent = {agentId: 'agent-a', status: 'idle'};
+const session = {sessionKey: 'session-a', status: 'idle'};
 // Server-maintained activity (src/activity.ts) as the controller receives it.
 const idleActivity = {run: null, phase: {kind: 'idle', since: 1}, bash: [], dialogs: []};
 const toolActivity = {
@@ -99,8 +99,8 @@ function setup(authorized = true) {
     onError = vi.fn(),
     onKey = vi.fn();
   const keyboard = new window.SessionKeyboardController({onStateChange, onError, onKey});
-  keyboard.bind(agent.agentId, 0, '#FF3040');
-  keyboard.setAgents([agent]);
+  keyboard.bind(session.sessionKey, 0, '#FF3040');
+  keyboard.setSessions([session]);
   return {keyboard, device, hid, window, navigator, onStateChange, onError, onKey};
 }
 
@@ -261,7 +261,7 @@ describe('WebHID connection lifecycle', () => {
   it('waits for both close and the previous light sync before reopening the same device', async () => {
     const {keyboard, device, onStateChange} = setup();
     await connectKeyboard(keyboard);
-    keyboard.setActivity(agent.agentId, toolActivity);
+    keyboard.setActivity(session.sessionKey, toolActivity);
     await vi.advanceTimersByTimeAsync(0); // The reply arrived, but its cooldown is still running.
     const sent = device.sendReport.mock.calls.length;
     let finishClose!: () => void;
@@ -376,13 +376,13 @@ describe('WebHID connection lifecycle', () => {
 describe('light synchronization scheduling', () => {
   it('does not drop a snapshot correction after an unchanged cached pass', async () => {
     const {keyboard, device} = setup();
-    keyboard.setActivity(agent.agentId, dialogActivity);
+    keyboard.setActivity(session.sessionKey, dialogActivity);
     await connectKeyboard(keyboard);
     device.requests.length = 0;
     // This sequence previously ended the no-op worker, then joined its resolved
     // promise and lost the snapshot's request to send the idle light.
-    keyboard.updateAgent(agent);
-    keyboard.updateAgent({...agent, activity: idleActivity});
+    keyboard.updateSession(session);
+    keyboard.updateSession({...session, activity: idleActivity});
     await vi.runAllTimersAsync();
     expect(device.requests.map(request => request.p[0])).toEqual([
       {id: 0, c: 0xff3040, b: 1, e: 1, s: 0, sk: 0, sa: 0}
@@ -396,8 +396,8 @@ describe('light synchronization scheduling', () => {
     const {keyboard, device} = setup();
     await connectKeyboard(keyboard);
     device.requests.length = 0;
-    keyboard.setActivity(agent.agentId, toolActivity);
-    keyboard.setActivity(agent.agentId, idleActivity);
+    keyboard.setActivity(session.sessionKey, toolActivity);
+    keyboard.setActivity(session.sessionKey, idleActivity);
     await vi.runAllTimersAsync();
     expect(device.requests).toEqual([]);
     expect(keyboard.syncPromise).toBeNull();
@@ -408,10 +408,10 @@ describe('light synchronization scheduling', () => {
     await connectKeyboard(keyboard);
     device.requests.length = 0;
     device.autoReply = false;
-    keyboard.setActivity(agent.agentId, toolActivity);
+    keyboard.setActivity(session.sessionKey, toolActivity);
     await vi.advanceTimersByTimeAsync(0);
     expect(device.requests[0].p[0].e).toBe(4);
-    keyboard.updateAgent({...agent, activity: idleActivity});
+    keyboard.updateSession({...session, activity: idleActivity});
     device.autoReply = true;
     device.reply(device.requests[0].id);
     await vi.runAllTimersAsync();
@@ -424,7 +424,7 @@ describe('light synchronization scheduling', () => {
     await connectKeyboard(keyboard);
     device.requests.length = 0;
     device.sendReport.mockRejectedValueOnce(Error('temporary send failure'));
-    keyboard.setActivity(agent.agentId, toolActivity);
+    keyboard.setActivity(session.sessionKey, toolActivity);
     await vi.runAllTimersAsync();
     expect(onError).toHaveBeenCalledOnce();
     expect(keyboard.syncPromise).toBeNull();
@@ -438,7 +438,7 @@ describe('light synchronization scheduling', () => {
 describe('key notifications', () => {
   it.each([0, 1, 2, 3, 4, 5])('routes a fragmented AG0%i press to its binding', async slot => {
     const {keyboard, device, onKey} = setup();
-    keyboard.bind(agent.agentId, slot, '#FF3040');
+    keyboard.bind(session.sessionKey, slot, '#FF3040');
     await connectKeyboard(keyboard);
     const notification = {m: 'v.oai.hid', p: {k: `AG0${slot}`, act: 1}};
     device.input(JSON.stringify(notification) + '\n', 1);
@@ -464,7 +464,7 @@ describe('key notifications', () => {
 
   it('debounces each key independently for 250 ms', async () => {
     const {keyboard, device, onKey} = setup();
-    keyboard.bind('agent-b', 1, '#00D9FF');
+    keyboard.bind('session-b', 1, '#00D9FF');
     await connectKeyboard(keyboard);
     const press = (slot: number) =>
       device.input(JSON.stringify({m: 'v.oai.hid', p: {k: `AG0${slot}`, act: 1}}) + '\n');

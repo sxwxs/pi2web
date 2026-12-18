@@ -44,7 +44,7 @@ async function createBackend() {
   };
   vi.spyOn(SessionManager, 'create').mockReturnValue(manager);
   vi.mocked(createAgentSession).mockResolvedValue({session} as any);
-  const backend = await SdkBackend.create('agent-a', process.cwd());
+  const backend = await SdkBackend.create(process.cwd());
   backends.push(backend);
   const events: AgentEvent[] = [],
     otherClientEvents: AgentEvent[] = [];

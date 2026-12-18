@@ -31,12 +31,12 @@ async function setup() {
     root = await mkdtemp(path.join(tmpdir(), 'remote-pi-pause-ws-'));
   const workspaces = new WorkspaceStore(),
     backends: HeldBackend[] = [];
-  const agents = new Sessions(workspaces, (id, cwd) => {
-    const backend = new HeldBackend(id, cwd);
+  const sessions = new Sessions(workspaces, (cwd, options) => {
+    const backend = new HeldBackend(cwd, options);
     backends.push(backend);
     return backend;
   });
-  server = new RemotePiServer({port: 0, dataDir: dir, workspaces, agents});
+  server = new RemotePiServer({port: 0, dataDir: dir, workspaces, sessions});
   const {token} = await server.auth.init(),
     address = await server.start(),
     base = `http://127.0.0.1:${address!.port}`;
@@ -45,7 +45,8 @@ async function setup() {
     fetch(base + url, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
   const workspace = (await (await request('POST', '/api/v1/workspaces', {label: 'x', rootPath: root})).json())
     .data;
-  const agent = (await (await request('POST', '/api/v1/agents', {workspaceId: workspace.id})).json()).data;
+  const session = (await (await request('POST', '/api/v1/sessions', {workspaceId: workspace.id})).json())
+    .data;
   const socket = new WebSocket(`${base.replace('http', 'ws')}/api/v1/ws`, {
     headers: {authorization: `Bearer ${token}`}
   });
@@ -55,32 +56,32 @@ async function setup() {
   socket.send(JSON.stringify({type: 'subscribe_all'}));
   await expect.poll(() => frames.some(frame => frame.type === 'subscribed_all')).toBe(true);
   const pauseEvents = () =>
-    frames.filter(frame => frame.type === 'agent_event' && frame.event.type === 'safe_pause');
+    frames.filter(frame => frame.type === 'session_event' && frame.event.type === 'safe_pause');
   const lastActivity = () =>
-    frames.filter(frame => frame.type === 'agent_event' && frame.event.type === 'activity_changed').at(-1)
+    frames.filter(frame => frame.type === 'session_event' && frame.event.type === 'activity_changed').at(-1)
       ?.event.activity;
-  return {agents, agent, backends, request, socket, pauseEvents, lastActivity};
+  return {sessions, session, backends, request, socket, pauseEvents, lastActivity};
 }
 
 describe('safe pause over HTTP and the overview WebSocket', () => {
   it('publishes pause progress and the pending pause in the activity', async () => {
-    const {agents, agent, backends, request, socket, pauseEvents, lastActivity} = await setup();
-    const running = request('POST', `/api/v1/agents/${agent.agentId}/prompt`, {message: 'work'});
-    await expect.poll(() => agents.get(agent.agentId).record.status).toBe('streaming');
+    const {sessions, session, backends, request, socket, pauseEvents, lastActivity} = await setup();
+    const running = request('POST', `/api/v1/sessions/${session.sessionId}/prompt`, {message: 'work'});
+    await expect.poll(() => sessions.get(session.sessionId).record.status).toBe('streaming');
 
-    const paused = await request('POST', `/api/v1/agents/${agent.agentId}/pause`);
+    const paused = await request('POST', `/api/v1/sessions/${session.sessionId}/pause`);
     expect(paused.status).toBe(200);
     await expect.poll(() => pauseEvents().map(frame => frame.event.state)).toEqual(['requested']);
     await expect.poll(() => lastActivity()?.pauseRequested).toEqual({since: expect.any(Number)});
 
-    expect((await request('DELETE', `/api/v1/agents/${agent.agentId}/pause`)).status).toBe(200);
+    expect((await request('DELETE', `/api/v1/sessions/${session.sessionId}/pause`)).status).toBe(200);
     await expect
       .poll(() => pauseEvents().map(frame => frame.event.state))
       .toEqual(['requested', 'cancelled']);
     await expect.poll(() => lastActivity()).not.toHaveProperty('pauseRequested');
 
     // A mock run is one final answer, so a pause it never reaches ends as `finished`.
-    await request('POST', `/api/v1/agents/${agent.agentId}/pause`);
+    await request('POST', `/api/v1/sessions/${session.sessionId}/pause`);
     backends[0].release();
     await running;
     await expect
@@ -90,11 +91,11 @@ describe('safe pause over HTTP and the overview WebSocket', () => {
     socket.terminate();
   });
 
-  it('rejects a pause while the agent is idle', async () => {
-    const {agent, request, socket} = await setup();
-    const response = await request('POST', `/api/v1/agents/${agent.agentId}/pause`);
+  it('rejects a pause while the session is idle', async () => {
+    const {session, request, socket} = await setup();
+    const response = await request('POST', `/api/v1/sessions/${session.sessionId}/pause`);
     expect(response.status).toBe(400);
-    expect((await response.json()).error.code).toBe('AGENT_NOT_RUNNING');
+    expect((await response.json()).error.code).toBe('SESSION_NOT_RUNNING');
     socket.terminate();
   });
 });

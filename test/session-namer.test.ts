@@ -69,7 +69,7 @@ describe('SessionNamer', () => {
   it('reports naming failures instead of throwing', async () => {
     const events: any[] = [];
     const namer = new SessionNamer({}, (async () => new Response('boom', {status: 500})) as any);
-    namer.subscribe((_agentId, event) => events.push(event));
+    namer.subscribe((_sessionId, event) => events.push(event));
     namer.handleAgentEvent('a1', {type: 'agent_start', message: 'hi'}, {setSessionName: () => {}});
     namer.handleAgentEvent('a1', {type: 'agent_settled'}, {setSessionName: () => {}});
     await settle();

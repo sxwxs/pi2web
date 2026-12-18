@@ -24,8 +24,8 @@ function render(data: object) {
   const root = node('root');
   const modal = vi.fn(async (_title, build) => build(root));
   const showSessionPerformance = runInNewContext(`${factory}\n${view}\nshowSessionPerformance`, {
-    state: {agent: {agentId: 'bk:agent'}},
-    requestAgent: vi.fn(async () => data),
+    state: {session: {sessionKey: 'bk:session'}},
+    requestSession: vi.fn(async () => data),
     document: {createElement: node},
     modal,
     toast: vi.fn()
